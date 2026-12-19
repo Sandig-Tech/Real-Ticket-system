@@ -1,0 +1,345 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public-to-workspace profile for an authenticated user (no PII).",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["main"] },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["manager", "staff"] },
+        "departmentId": { "type": "string", "maxLength": 128 },
+        "jobTitle": { "type": "string", "maxLength": 100 },
+        "employeeId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "displayName", "role", "departmentId", "jobTitle", "employeeId", "createdAt", "updatedAt"]
+    },
+    "UserPrivateContact": {
+      "title": "UserPrivateContact",
+      "description": "Isolated PII contact details for a user.",
+      "type": "object",
+      "properties": {
+        "gmail": { "type": "string", "maxLength": 160 },
+        "smsNumber": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["gmail", "smsNumber", "updatedAt"]
+    },
+    "Invite": {
+      "title": "Invite",
+      "description": "Verified-Gmail invite mapping keyed by normalized email for automatic employee account linking on sign-in.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["main"] },
+        "employeeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "departmentId": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["manager", "staff"] },
+        "jobTitle": { "type": "string", "maxLength": 100 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "employeeId", "departmentId", "role", "jobTitle", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Department": {
+      "title": "Department",
+      "description": "Company team or department for organizing employees, tickets, and goals.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["main"] },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 300 },
+        "leadEmployeeId": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "name", "description", "leadEmployeeId", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Employee": {
+      "title": "Employee",
+      "description": "Workspace directory record for an employee (non-PII fields).",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["main"] },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["manager", "staff"] },
+        "departmentId": { "type": "string", "maxLength": 128 },
+        "jobTitle": { "type": "string", "maxLength": 100 },
+        "active": { "type": "boolean" },
+        "linkedUid": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "name", "role", "departmentId", "jobTitle", "active", "linkedUid", "createdBy", "createdAt", "updatedAt"]
+    },
+    "EmployeePrivateContact": {
+      "title": "EmployeePrivateContact",
+      "description": "Isolated PII contact record (Gmail and SMS number) for an employee.",
+      "type": "object",
+      "properties": {
+        "gmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "smsNumber": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["gmail", "smsNumber", "updatedAt"]
+    },
+    "Ticket": {
+      "title": "Ticket",
+      "description": "Work ticket with lifecycle status, deadline, instructions, live tracking, proof-of-work submission, and optional goal phase link.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["main"] },
+        "code": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "instructions": { "type": "string", "maxLength": 3000 },
+        "status": { "type": "string", "enum": ["not_started", "working", "review", "completed", "cancelled"] },
+        "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
+        "departmentId": { "type": "string", "maxLength": 128 },
+        "assigneeId": { "type": "string", "maxLength": 128 },
+        "assigneeName": { "type": "string", "maxLength": 100 },
+        "assigneeUid": { "type": "string", "maxLength": 128 },
+        "deadline": { "type": "string", "maxLength": 40 },
+        "goalId": { "type": "string", "maxLength": 128 },
+        "phaseId": { "type": "string", "maxLength": 128 },
+        "phaseLabel": { "type": "string", "maxLength": 40 },
+        "confirmToken": { "type": "string", "minLength": 8, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "receivedConfirmedAt": { "type": "string", "maxLength": 40 },
+        "trackingStartedAt": { "type": "string", "maxLength": 40 },
+        "workSubmittedAt": { "type": "string", "maxLength": 40 },
+        "completedAt": { "type": "string", "maxLength": 40 },
+        "elapsedSeconds": { "type": "number" },
+        "reviewNote": { "type": "string", "maxLength": 1000 },
+        "proofUrl": { "type": "string", "maxLength": 500, "pattern": "^$|^https?://.+" },
+        "completionNote": { "type": "string", "maxLength": 1000 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orgId", "code", "title", "instructions", "status", "priority",
+        "departmentId", "assigneeId", "assigneeName", "assigneeUid",
+        "deadline", "goalId", "phaseId", "phaseLabel", "confirmToken",
+        "receivedConfirmedAt", "trackingStartedAt", "workSubmittedAt",
+        "completedAt", "elapsedSeconds", "reviewNote", "createdBy",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "TicketActivity": {
+      "title": "TicketActivity",
+      "description": "Immutable append-only activity log event for a ticket.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["main"] },
+        "ticketId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "action": {
+          "type": "string",
+          "enum": ["created", "confirmed_start", "submitted_review", "approved", "revised", "cancelled", "reopened", "edited", "reminded", "nudged", "phase_advanced"]
+        },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "detail": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "ticketId", "action", "actorName", "actorUid", "detail", "createdAt"]
+    },
+    "Reminder": {
+      "title": "Reminder",
+      "description": "Simulated Email or SMS reminder containing two interactive confirmation actions and recipient PII.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["main"] },
+        "ticketId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ticketCode": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "ticketTitle": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "instructions": { "type": "string", "maxLength": 3000 },
+        "deadline": { "type": "string", "maxLength": 40 },
+        "phaseLabel": { "type": "string", "maxLength": 40 },
+        "recipientId": { "type": "string", "maxLength": 128 },
+        "recipientName": { "type": "string", "maxLength": 100 },
+        "recipientUid": { "type": "string", "maxLength": 128 },
+        "recipientTarget": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "channel": { "type": "string", "enum": ["email", "sms"] },
+        "subject": { "type": "string", "maxLength": 200 },
+        "messageBody": { "type": "string", "minLength": 1, "maxLength": 3000 },
+        "confirmToken": { "type": "string", "minLength": 8, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deliveryStatus": { "type": "string", "enum": ["sent", "started", "submitted", "approved", "cancelled"] },
+        "startedAt": { "type": "string", "maxLength": 40 },
+        "submittedAt": { "type": "string", "maxLength": 40 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orgId", "ticketId", "ticketCode", "ticketTitle", "instructions",
+        "deadline", "phaseLabel", "recipientId", "recipientName", "recipientUid",
+        "recipientTarget", "channel", "subject", "messageBody", "confirmToken",
+        "deliveryStatus", "startedAt", "submittedAt", "createdBy",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "ConfirmToken": {
+      "title": "ConfirmToken",
+      "description": "Fast lookup record mapping a confirmation link token to its ticket (no PII).",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["main"] },
+        "ticketId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "assigneeUid": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "ticketId", "assigneeUid", "createdBy", "createdAt"]
+    },
+    "Goal": {
+      "title": "Goal",
+      "description": "Main company objective with configurable phased auto-assignment rules.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["main"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "objective": { "type": "string", "maxLength": 1500 },
+        "departmentId": { "type": "string", "maxLength": 128 },
+        "autoAssignMode": { "type": "string", "enum": ["same_member", "handoff"] },
+        "advanceOn": { "type": "string", "enum": ["submit", "approve"] },
+        "status": { "type": "string", "enum": ["draft", "active", "completed", "cancelled"] },
+        "totalPhases": { "type": "number" },
+        "completedPhases": { "type": "number" },
+        "currentPhaseLabel": { "type": "string", "maxLength": 40 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orgId", "title", "objective", "departmentId", "autoAssignMode",
+        "advanceOn", "status", "totalPhases", "completedPhases",
+        "currentPhaseLabel", "createdBy", "createdAt", "updatedAt"
+      ]
+    },
+    "GoalPhase": {
+      "title": "GoalPhase",
+      "description": "Ordered sub-goal / phase (e.g. 1.1 to 1.5) belonging to a Goal.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["main"] },
+        "goalId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "order": { "type": "number" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "instructions": { "type": "string", "maxLength": 2000 },
+        "departmentId": { "type": "string", "maxLength": 128 },
+        "assignedEmployeeId": { "type": "string", "maxLength": 128 },
+        "assignedEmployeeName": { "type": "string", "maxLength": 100 },
+        "assignedUid": { "type": "string", "maxLength": 128 },
+        "deadlineDays": { "type": "number" },
+        "status": { "type": "string", "enum": ["locked", "not_started", "working", "review", "completed", "cancelled"] },
+        "ticketId": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orgId", "goalId", "order", "code", "title", "instructions",
+        "departmentId", "assignedEmployeeId", "assignedEmployeeName",
+        "assignedUid", "deadlineDays", "status", "ticketId", "createdBy",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "GoalTemplate": {
+      "title": "GoalTemplate",
+      "description": "Reusable phased goal template (up to 20 phases).",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["main"] },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 500 },
+        "autoAssignMode": { "type": "string", "enum": ["same_member", "handoff"] },
+        "advanceOn": { "type": "string", "enum": ["submit", "approve"] },
+        "phases": { "type": "array" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "name", "description", "autoAssignMode", "advanceOn", "phases", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Company-wide or department-specific announcement.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["main"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 3000 },
+        "departmentId": { "type": "string", "maxLength": 128 },
+        "priority": { "type": "string", "enum": ["normal", "important", "urgent"] },
+        "pinned": { "type": "boolean" },
+        "authorName": { "type": "string", "maxLength": 100 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "title", "body", "departmentId", "priority", "pinned", "authorName", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Resource": {
+      "title": "Resource",
+      "description": "Shared company resource link, guide, template, or tool.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["main"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 500 },
+        "url": { "type": "string", "minLength": 8, "maxLength": 500, "pattern": "^https?://.+" },
+        "category": { "type": "string", "enum": ["guide", "template", "tool", "policy"] },
+        "departmentId": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "title", "description", "url", "category", "departmentId", "createdBy", "createdAt", "updatedAt"]
+    },
+    "MetaSeed": {
+      "title": "MetaSeed",
+      "description": "Sentinel flag recording one-time optional sample data seeding.",
+      "type": "object",
+      "properties": {
+        "seeded": { "type": "boolean" },
+        "seededBy": { "type": "string", "maxLength": 128 },
+        "seededAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["seeded", "seededBy", "seededAt"]
+    },
+    "ReminderRules": {
+      "title": "ReminderRules",
+      "description": "Workspace-wide unconfirmed receipt and due-soon nudge thresholds.",
+      "type": "object",
+      "properties": {
+        "unconfirmedAfterHours": { "type": "number" },
+        "dueSoonBeforeHours": { "type": "number" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["unconfirmedAfterHours", "dueSoonBeforeHours", "updatedBy", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Non-PII workspace user profile and RBAC role." },
+    "/users/{uid}/private/contact": { "schema": { "$ref": "#/entities/UserPrivateContact" }, "description": "Isolated PII contact details for the user." },
+    "/invites/{emailKey}": { "schema": { "$ref": "#/entities/Invite" }, "description": "Auto-link invite keyed by normalized verified Gmail." },
+    "/departments/{deptId}": { "schema": { "$ref": "#/entities/Department" }, "description": "Company departments." },
+    "/employees/{empId}": { "schema": { "$ref": "#/entities/Employee" }, "description": "Non-PII employee directory." },
+    "/employees/{empId}/private/contact": { "schema": { "$ref": "#/entities/EmployeePrivateContact" }, "description": "Isolated employee Gmail and SMS number." },
+    "/tickets/{ticketId}": { "schema": { "$ref": "#/entities/Ticket" }, "description": "Company work tickets." },
+    "/tickets/{ticketId}/activity/{eventId}": { "schema": { "$ref": "#/entities/TicketActivity" }, "description": "Append-only ticket activity log." },
+    "/reminders/{reminderId}": { "schema": { "$ref": "#/entities/Reminder" }, "description": "Email and SMS reminders with recipient PII." },
+    "/confirmTokens/{token}": { "schema": { "$ref": "#/entities/ConfirmToken" }, "description": "Token lookup for confirmation URLs." },
+    "/goals/{goalId}": { "schema": { "$ref": "#/entities/Goal" }, "description": "Main company goals/objectives." },
+    "/goals/{goalId}/phases/{phaseId}": { "schema": { "$ref": "#/entities/GoalPhase" }, "description": "Phased sub-goals (1.1..1.5)." },
+    "/goalTemplates/{templateId}": { "schema": { "$ref": "#/entities/GoalTemplate" }, "description": "Reusable phased goal templates." },
+    "/announcements/{announcementId}": { "schema": { "$ref": "#/entities/Announcement" }, "description": "Company announcements." },
+    "/resources/{resourceId}": { "schema": { "$ref": "#/entities/Resource" }, "description": "Shared company resources." },
+    "/meta/{docId}": { "schema": { "$ref": "#/entities/MetaSeed" }, "description": "Seed sentinel and workspace reminderRules config." }
+  }
+}

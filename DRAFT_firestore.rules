@@ -1,0 +1,782 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Hardened Primitives
+    // ---------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function myEmailKey() {
+      return request.auth.token.email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'judeako402@gmail.com';
+    }
+
+    function isWorkspaceMember() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function myEmployeeId() {
+      return isWorkspaceMember()
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.employeeId
+        : '';
+    }
+
+    function isManager() {
+      return isBootstrappedAdmin() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'manager'
+      );
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalHttpUrl(val) {
+      return val is string && val.size() <= 500 && (val == '' || val.matches('^https?://.+'));
+    }
+
+    function hasMatchingInvite() {
+      return isVerified() && exists(/databases/$(database)/documents/invites/$(myEmailKey()));
+    }
+
+    function isTicketAssignee(t) {
+      return isWorkspaceMember() && (
+        (t.assigneeUid != '' && t.assigneeUid == request.auth.uid) ||
+        (t.assigneeId != '' && myEmployeeId() != '' && t.assigneeId == myEmployeeId())
+      );
+    }
+
+    function isReminderRecipient(r) {
+      return isWorkspaceMember() && (
+        (r.recipientUid != '' && r.recipientUid == request.auth.uid) ||
+        (r.recipientId != '' && myEmployeeId() != '' && r.recipientId == myEmployeeId())
+      );
+    }
+
+    // ---------------------------------------------------------
+    // Entity Validation Blueprints
+    // ---------------------------------------------------------
+    function isValidUserProfile(d) {
+      return d.keys().hasAll(['orgId', 'displayName', 'role', 'departmentId', 'jobTitle', 'employeeId', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['orgId', 'displayName', 'role', 'departmentId', 'jobTitle', 'employeeId', 'createdAt', 'updatedAt'])
+        && d.orgId == 'main'
+        && isStr(d.displayName, 1, 100)
+        && d.role in ['manager', 'staff']
+        && isStr(d.departmentId, 0, 128)
+        && isStr(d.jobTitle, 0, 100)
+        && isStr(d.employeeId, 0, 128)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidPrivateContact(d) {
+      return d.keys().hasAll(['gmail', 'smsNumber', 'updatedAt'])
+        && d.keys().hasOnly(['gmail', 'smsNumber', 'updatedAt'])
+        && isStr(d.gmail, 0, 160)
+        && isStr(d.smsNumber, 0, 40)
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidInvite(d) {
+      return d.keys().hasAll(['orgId', 'employeeId', 'departmentId', 'role', 'jobTitle', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['orgId', 'employeeId', 'departmentId', 'role', 'jobTitle', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.orgId == 'main'
+        && isStr(d.employeeId, 1, 128)
+        && isStr(d.departmentId, 0, 128)
+        && d.role in ['manager', 'staff']
+        && isStr(d.jobTitle, 0, 100)
+        && isStr(d.createdBy, 1, 128)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidDepartment(d) {
+      return d.keys().hasAll(['orgId', 'name', 'description', 'leadEmployeeId', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['orgId', 'name', 'description', 'leadEmployeeId', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.orgId == 'main'
+        && isStr(d.name, 1, 80)
+        && isStr(d.description, 0, 300)
+        && isStr(d.leadEmployeeId, 0, 128)
+        && isStr(d.createdBy, 1, 128)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidEmployee(d) {
+      return d.keys().hasAll(['orgId', 'name', 'role', 'departmentId', 'jobTitle', 'active', 'linkedUid', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['orgId', 'name', 'role', 'departmentId', 'jobTitle', 'active', 'linkedUid', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.orgId == 'main'
+        && isStr(d.name, 1, 100)
+        && d.role in ['manager', 'staff']
+        && isStr(d.departmentId, 0, 128)
+        && isStr(d.jobTitle, 0, 100)
+        && d.active is bool
+        && isStr(d.linkedUid, 0, 128)
+        && isStr(d.createdBy, 1, 128)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidTicket(d) {
+      return d.keys().hasAll([
+          'orgId', 'code', 'title', 'instructions', 'status', 'priority',
+          'departmentId', 'assigneeId', 'assigneeName', 'assigneeUid',
+          'deadline', 'goalId', 'phaseId', 'phaseLabel', 'confirmToken',
+          'receivedConfirmedAt', 'trackingStartedAt', 'workSubmittedAt',
+          'completedAt', 'elapsedSeconds', 'reviewNote', 'createdBy',
+          'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'orgId', 'code', 'title', 'instructions', 'status', 'priority',
+          'departmentId', 'assigneeId', 'assigneeName', 'assigneeUid',
+          'deadline', 'goalId', 'phaseId', 'phaseLabel', 'confirmToken',
+          'receivedConfirmedAt', 'trackingStartedAt', 'workSubmittedAt',
+          'completedAt', 'elapsedSeconds', 'reviewNote', 'proofUrl',
+          'completionNote', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && d.orgId == 'main'
+        && isStr(d.code, 1, 32)
+        && isStr(d.title, 1, 140)
+        && isStr(d.instructions, 0, 3000)
+        && d.status in ['not_started', 'working', 'review', 'completed', 'cancelled']
+        && d.priority in ['low', 'medium', 'high', 'urgent']
+        && isStr(d.departmentId, 0, 128)
+        && isStr(d.assigneeId, 0, 128)
+        && isStr(d.assigneeName, 0, 100)
+        && isStr(d.assigneeUid, 0, 128)
+        && isStr(d.deadline, 0, 40)
+        && isStr(d.goalId, 0, 128)
+        && isStr(d.phaseId, 0, 128)
+        && isStr(d.phaseLabel, 0, 40)
+        && isStr(d.confirmToken, 8, 64)
+        && d.confirmToken.matches('^[a-zA-Z0-9_\\-]+$')
+        && isStr(d.receivedConfirmedAt, 0, 40)
+        && isStr(d.trackingStartedAt, 0, 40)
+        && isStr(d.workSubmittedAt, 0, 40)
+        && isStr(d.completedAt, 0, 40)
+        && (d.elapsedSeconds is int || d.elapsedSeconds is float)
+        && d.elapsedSeconds >= 0 && d.elapsedSeconds <= 315360000
+        && isStr(d.reviewNote, 0, 1000)
+        && (!('proofUrl' in d) || isOptionalHttpUrl(d.proofUrl))
+        && (!('completionNote' in d) || isStr(d.completionNote, 0, 1000))
+        && isStr(d.createdBy, 1, 128)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidTicketActivity(d) {
+      return d.keys().hasAll(['orgId', 'ticketId', 'action', 'actorName', 'actorUid', 'detail', 'createdAt'])
+        && d.keys().hasOnly(['orgId', 'ticketId', 'action', 'actorName', 'actorUid', 'detail', 'createdAt'])
+        && d.orgId == 'main'
+        && isStr(d.ticketId, 1, 128)
+        && d.action in ['created', 'confirmed_start', 'submitted_review', 'approved', 'revised', 'cancelled', 'reopened', 'edited', 'reminded', 'nudged', 'phase_advanced']
+        && isStr(d.actorName, 1, 100)
+        && isStr(d.actorUid, 1, 128)
+        && isStr(d.detail, 0, 500)
+        && d.createdAt is timestamp;
+    }
+
+    function isValidReminder(d) {
+      return d.keys().hasAll([
+          'orgId', 'ticketId', 'ticketCode', 'ticketTitle', 'instructions',
+          'deadline', 'phaseLabel', 'recipientId', 'recipientName', 'recipientUid',
+          'recipientTarget', 'channel', 'subject', 'messageBody', 'confirmToken',
+          'deliveryStatus', 'startedAt', 'submittedAt', 'createdBy',
+          'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'orgId', 'ticketId', 'ticketCode', 'ticketTitle', 'instructions',
+          'deadline', 'phaseLabel', 'recipientId', 'recipientName', 'recipientUid',
+          'recipientTarget', 'channel', 'subject', 'messageBody', 'confirmToken',
+          'deliveryStatus', 'startedAt', 'submittedAt', 'createdBy',
+          'createdAt', 'updatedAt'
+        ])
+        && d.orgId == 'main'
+        && isStr(d.ticketId, 1, 128)
+        && isStr(d.ticketCode, 1, 32)
+        && isStr(d.ticketTitle, 1, 140)
+        && isStr(d.instructions, 0, 3000)
+        && isStr(d.deadline, 0, 40)
+        && isStr(d.phaseLabel, 0, 40)
+        && isStr(d.recipientId, 0, 128)
+        && isStr(d.recipientName, 0, 100)
+        && isStr(d.recipientUid, 0, 128)
+        && isStr(d.recipientTarget, 1, 160)
+        && d.channel in ['email', 'sms']
+        && isStr(d.subject, 0, 200)
+        && isStr(d.messageBody, 1, 3000)
+        && isStr(d.confirmToken, 8, 64)
+        && d.confirmToken.matches('^[a-zA-Z0-9_\\-]+$')
+        && d.deliveryStatus in ['sent', 'started', 'submitted', 'approved', 'cancelled']
+        && isStr(d.startedAt, 0, 40)
+        && isStr(d.submittedAt, 0, 40)
+        && isStr(d.createdBy, 1, 128)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidConfirmToken(d) {
+      return d.keys().hasAll(['orgId', 'ticketId', 'assigneeUid', 'createdBy', 'createdAt'])
+        && d.keys().hasOnly(['orgId', 'ticketId', 'assigneeUid', 'createdBy', 'createdAt'])
+        && d.orgId == 'main'
+        && isStr(d.ticketId, 1, 128)
+        && isStr(d.assigneeUid, 0, 128)
+        && isStr(d.createdBy, 1, 128)
+        && d.createdAt is timestamp;
+    }
+
+    function isValidGoal(d) {
+      return d.keys().hasAll([
+          'orgId', 'title', 'objective', 'departmentId', 'autoAssignMode',
+          'advanceOn', 'status', 'totalPhases', 'completedPhases',
+          'currentPhaseLabel', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'orgId', 'title', 'objective', 'departmentId', 'autoAssignMode',
+          'advanceOn', 'status', 'totalPhases', 'completedPhases',
+          'currentPhaseLabel', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && d.orgId == 'main'
+        && isStr(d.title, 1, 140)
+        && isStr(d.objective, 0, 1500)
+        && isStr(d.departmentId, 0, 128)
+        && d.autoAssignMode in ['same_member', 'handoff']
+        && d.advanceOn in ['submit', 'approve']
+        && d.status in ['draft', 'active', 'completed', 'cancelled']
+        && d.totalPhases is int && d.totalPhases >= 0 && d.totalPhases <= 100
+        && d.completedPhases is int && d.completedPhases >= 0 && d.completedPhases <= 100
+        && isStr(d.currentPhaseLabel, 0, 40)
+        && isStr(d.createdBy, 1, 128)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidGoalPhase(d) {
+      return d.keys().hasAll([
+          'orgId', 'goalId', 'order', 'code', 'title', 'instructions',
+          'departmentId', 'assignedEmployeeId', 'assignedEmployeeName',
+          'assignedUid', 'deadlineDays', 'status', 'ticketId', 'createdBy',
+          'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'orgId', 'goalId', 'order', 'code', 'title', 'instructions',
+          'departmentId', 'assignedEmployeeId', 'assignedEmployeeName',
+          'assignedUid', 'deadlineDays', 'status', 'ticketId', 'createdBy',
+          'createdAt', 'updatedAt'
+        ])
+        && d.orgId == 'main'
+        && isStr(d.goalId, 1, 128)
+        && d.order is int && d.order >= 1 && d.order <= 100
+        && isStr(d.code, 1, 20)
+        && isStr(d.title, 1, 140)
+        && isStr(d.instructions, 0, 2000)
+        && isStr(d.departmentId, 0, 128)
+        && isStr(d.assignedEmployeeId, 0, 128)
+        && isStr(d.assignedEmployeeName, 0, 100)
+        && isStr(d.assignedUid, 0, 128)
+        && d.deadlineDays is int && d.deadlineDays >= 1 && d.deadlineDays <= 365
+        && d.status in ['locked', 'not_started', 'working', 'review', 'completed', 'cancelled']
+        && isStr(d.ticketId, 0, 128)
+        && isStr(d.createdBy, 1, 128)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidGoalTemplate(d) {
+      return d.keys().hasAll(['orgId', 'name', 'description', 'autoAssignMode', 'advanceOn', 'phases', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['orgId', 'name', 'description', 'autoAssignMode', 'advanceOn', 'phases', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.orgId == 'main'
+        && isStr(d.name, 1, 100)
+        && isStr(d.description, 0, 500)
+        && d.autoAssignMode in ['same_member', 'handoff']
+        && d.advanceOn in ['submit', 'approve']
+        && d.phases is list && d.phases.size() >= 1 && d.phases.size() <= 20
+        && d.phases[0] is map
+        && isStr(d.createdBy, 1, 128)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidAnnouncement(d) {
+      return d.keys().hasAll(['orgId', 'title', 'body', 'departmentId', 'priority', 'pinned', 'authorName', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['orgId', 'title', 'body', 'departmentId', 'priority', 'pinned', 'authorName', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.orgId == 'main'
+        && isStr(d.title, 1, 140)
+        && isStr(d.body, 1, 3000)
+        && isStr(d.departmentId, 0, 128)
+        && d.priority in ['normal', 'important', 'urgent']
+        && d.pinned is bool
+        && isStr(d.authorName, 1, 100)
+        && isStr(d.createdBy, 1, 128)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidResource(d) {
+      return d.keys().hasAll(['orgId', 'title', 'description', 'url', 'category', 'departmentId', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['orgId', 'title', 'description', 'url', 'category', 'departmentId', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.orgId == 'main'
+        && isStr(d.title, 1, 140)
+        && isStr(d.description, 0, 500)
+        && isStr(d.url, 8, 500)
+        && d.url.matches('^https?://.+')
+        && d.category in ['guide', 'template', 'tool', 'policy']
+        && isStr(d.departmentId, 0, 128)
+        && isStr(d.createdBy, 1, 128)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidMetaSeed(d) {
+      return d.keys().hasAll(['seeded', 'seededBy', 'seededAt'])
+        && d.keys().hasOnly(['seeded', 'seededBy', 'seededAt'])
+        && d.seeded is bool
+        && isStr(d.seededBy, 1, 128)
+        && d.seededAt is timestamp;
+    }
+
+    function isValidReminderRules(d) {
+      return d.keys().hasAll(['unconfirmedAfterHours', 'dueSoonBeforeHours', 'updatedBy', 'updatedAt'])
+        && d.keys().hasOnly(['unconfirmedAfterHours', 'dueSoonBeforeHours', 'updatedBy', 'updatedAt'])
+        && d.unconfirmedAfterHours is int && d.unconfirmedAfterHours >= 1 && d.unconfirmedAfterHours <= 168
+        && d.dueSoonBeforeHours is int && d.dueSoonBeforeHours >= 1 && d.dueSoonBeforeHours <= 168
+        && isStr(d.updatedBy, 1, 128)
+        && d.updatedAt is timestamp;
+    }
+
+    // ---------------------------------------------------------
+    // Users & Isolated Private Contact
+    // ---------------------------------------------------------
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isManager());
+      allow list: if isManager() && resource.data.orgId == 'main';
+      allow create: if isVerified() && isValidId(uid) && isOwner(uid)
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          incoming().role == 'staff'
+          || isBootstrappedAdmin()
+          || (
+            hasMatchingInvite()
+            && incoming().role == get(/databases/$(database)/documents/invites/$(myEmailKey())).data.role
+            && incoming().employeeId == get(/databases/$(database)/documents/invites/$(myEmailKey())).data.employeeId
+          )
+        );
+      allow update: if isVerified() && isValidId(uid)
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isManager() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'departmentId', 'jobTitle', 'employeeId', 'updatedAt']))
+          || (isOwner(uid) && incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'jobTitle', 'updatedAt']))
+          || (
+            isOwner(uid)
+            && existing().employeeId == ''
+            && hasMatchingInvite()
+            && incoming().employeeId == get(/databases/$(database)/documents/invites/$(myEmailKey())).data.employeeId
+            && incoming().role == get(/databases/$(database)/documents/invites/$(myEmailKey())).data.role
+            && incoming().diff(existing()).affectedKeys().hasOnly(['employeeId', 'role', 'departmentId', 'jobTitle', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+
+      match /private/{docId} {
+        allow get: if isValidId(uid) && docId == 'contact' && (isOwner(uid) || isManager());
+        allow list: if false;
+        allow create: if isVerified() && isValidId(uid) && docId == 'contact'
+          && (isOwner(uid) || isManager())
+          && isValidPrivateContact(incoming())
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(uid) && docId == 'contact'
+          && (isOwner(uid) || isManager())
+          && isValidPrivateContact(incoming())
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['gmail', 'smsNumber', 'updatedAt']);
+        allow delete: if false;
+      }
+    }
+
+    // ---------------------------------------------------------
+    // Invites (Auto-link verified Gmail on sign-in)
+    // ---------------------------------------------------------
+    match /invites/{emailKey} {
+      allow get: if isValidId(emailKey) && (
+        isManager() || (isVerified() && emailKey == myEmailKey())
+      );
+      allow list: if false;
+      allow create: if isManager() && isValidId(emailKey)
+        && isValidInvite(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isManager() && isValidId(emailKey)
+        && isValidInvite(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['employeeId', 'departmentId', 'role', 'jobTitle', 'updatedAt']);
+      allow delete: if isManager() && isValidId(emailKey);
+    }
+
+    // ---------------------------------------------------------
+    // Departments
+    // ---------------------------------------------------------
+    match /departments/{deptId} {
+      allow get: if isWorkspaceMember() && isValidId(deptId);
+      allow list: if isWorkspaceMember() && resource.data.orgId == 'main';
+      allow create: if isManager() && isValidId(deptId)
+        && isValidDepartment(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isManager() && isValidId(deptId)
+        && isValidDepartment(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'leadEmployeeId', 'updatedAt']);
+      allow delete: if isManager() && isValidId(deptId);
+    }
+
+    // ---------------------------------------------------------
+    // Employees Directory (Non-PII) + Private Contact Subdoc
+    // ---------------------------------------------------------
+    match /employees/{empId} {
+      allow get: if isWorkspaceMember() && isValidId(empId);
+      allow list: if isWorkspaceMember() && resource.data.orgId == 'main';
+      allow create: if isManager() && isValidId(empId)
+        && isValidEmployee(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(empId)
+        && isValidEmployee(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isManager() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'departmentId', 'jobTitle', 'active', 'linkedUid', 'updatedAt']))
+          || (
+            existing().linkedUid == ''
+            && incoming().linkedUid == request.auth.uid
+            && hasMatchingInvite()
+            && get(/databases/$(database)/documents/invites/$(myEmailKey())).data.employeeId == empId
+            && incoming().diff(existing()).affectedKeys().hasOnly(['linkedUid', 'updatedAt'])
+          )
+        );
+      allow delete: if isManager() && isValidId(empId);
+
+      match /private/{docId} {
+        allow get: if isValidId(empId) && docId == 'contact' && (
+          isManager() || (
+            isWorkspaceMember() &&
+            exists(/databases/$(database)/documents/employees/$(empId)) &&
+            get(/databases/$(database)/documents/employees/$(empId)).data.linkedUid == request.auth.uid
+          )
+        );
+        allow list: if false;
+        allow create: if isManager() && isValidId(empId) && docId == 'contact'
+          && existsAfter(/databases/$(database)/documents/employees/$(empId))
+          && isValidPrivateContact(incoming())
+          && incoming().updatedAt == request.time;
+        allow update: if isManager() && isValidId(empId) && docId == 'contact'
+          && isValidPrivateContact(incoming())
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['gmail', 'smsNumber', 'updatedAt']);
+        allow delete: if isManager() && isValidId(empId) && docId == 'contact';
+      }
+    }
+
+    // ---------------------------------------------------------
+    // Tickets + Append-Only Activity Log
+    // ---------------------------------------------------------
+    match /tickets/{ticketId} {
+      allow get: if isValidId(ticketId) && (
+        isManager() || isTicketAssignee(existing())
+      );
+      allow list: if isWorkspaceMember() && resource.data.orgId == 'main' && (
+        isManager() || resource.data.assigneeUid == request.auth.uid || (myEmployeeId() != '' && resource.data.assigneeId == myEmployeeId())
+      );
+      allow create: if isManager() && isValidId(ticketId)
+        && isValidTicket(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(ticketId)
+        && isValidTicket(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().confirmToken == existing().confirmToken
+        && incoming().updatedAt == request.time
+        && (
+          isManager()
+          || (
+            // Staff Action 1: Confirm received & start work
+            isTicketAssignee(existing())
+            && existing().status == 'not_started'
+            && incoming().status == 'working'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'receivedConfirmedAt', 'trackingStartedAt', 'updatedAt'])
+          )
+          || (
+            // Staff Action 2: Confirm work done & open for review (with optional proof-of-work)
+            isTicketAssignee(existing())
+            && existing().status == 'working'
+            && incoming().status == 'review'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'workSubmittedAt', 'elapsedSeconds', 'proofUrl', 'completionNote', 'updatedAt'])
+          )
+        );
+      allow delete: if isManager() && isValidId(ticketId);
+
+      match /activity/{eventId} {
+        allow get: if isValidId(ticketId) && isValidId(eventId) && (
+          isManager() || isTicketAssignee(get(/databases/$(database)/documents/tickets/$(ticketId)).data)
+        );
+        allow list: if isValidId(ticketId) && resource.data.orgId == 'main' && (
+          isManager() || isTicketAssignee(get(/databases/$(database)/documents/tickets/$(ticketId)).data)
+        );
+        allow create: if isVerified() && isValidId(ticketId) && isValidId(eventId)
+          && isValidTicketActivity(incoming())
+          && incoming().ticketId == ticketId
+          && incoming().actorUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/tickets/$(ticketId))
+          && (
+            isManager() || isTicketAssignee(getAfter(/databases/$(database)/documents/tickets/$(ticketId)).data)
+          );
+        allow update: if false;
+        allow delete: if isManager() && isValidId(ticketId) && isValidId(eventId);
+      }
+    }
+
+    // ---------------------------------------------------------
+    // Reminders (Email & SMS with recipient PII isolated)
+    // ---------------------------------------------------------
+    match /reminders/{reminderId} {
+      allow get: if isValidId(reminderId) && (
+        isManager() || isReminderRecipient(existing())
+      );
+      allow list: if isWorkspaceMember() && resource.data.orgId == 'main' && (
+        isManager() || resource.data.recipientUid == request.auth.uid || (myEmployeeId() != '' && resource.data.recipientId == myEmployeeId())
+      );
+      allow create: if isManager() && isValidId(reminderId)
+        && isValidReminder(incoming())
+        && existsAfter(/databases/$(database)/documents/tickets/$(incoming().ticketId))
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(reminderId)
+        && isValidReminder(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().confirmToken == existing().confirmToken
+        && incoming().updatedAt == request.time
+        && (
+          isManager()
+          || (
+            isReminderRecipient(existing())
+            && existing().deliveryStatus == 'sent'
+            && incoming().deliveryStatus == 'started'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['deliveryStatus', 'startedAt', 'updatedAt'])
+          )
+          || (
+            isReminderRecipient(existing())
+            && existing().deliveryStatus == 'started'
+            && incoming().deliveryStatus == 'submitted'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['deliveryStatus', 'submittedAt', 'updatedAt'])
+          )
+        );
+      allow delete: if isManager() && isValidId(reminderId);
+    }
+
+    // ---------------------------------------------------------
+    // Confirm Tokens (O(1) lookup for ?confirm=<token> links)
+    // ---------------------------------------------------------
+    match /confirmTokens/{token} {
+      allow get: if isValidId(token) && (
+        isManager()
+        || (isWorkspaceMember() && (
+          existing().assigneeUid == request.auth.uid
+          || (myEmployeeId() != '' && get(/databases/$(database)/documents/tickets/$(existing().ticketId)).data.assigneeId == myEmployeeId())
+        ))
+      );
+      allow list: if false;
+      allow create: if isManager() && isValidId(token)
+        && isValidConfirmToken(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isManager() && isValidId(token)
+        && isValidConfirmToken(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['assigneeUid']);
+      allow delete: if isManager() && isValidId(token);
+    }
+
+    // ---------------------------------------------------------
+    // Goals & Phased Sub-goals (1.1 .. 1.5)
+    // ---------------------------------------------------------
+    match /goals/{goalId} {
+      allow get: if isWorkspaceMember() && isValidId(goalId);
+      allow list: if isWorkspaceMember() && resource.data.orgId == 'main';
+      allow create: if isManager() && isValidId(goalId)
+        && isValidGoal(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isManager() && isValidId(goalId)
+        && isValidGoal(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'objective', 'departmentId', 'autoAssignMode', 'advanceOn',
+          'status', 'totalPhases', 'completedPhases', 'currentPhaseLabel', 'updatedAt'
+        ]);
+      allow delete: if isManager() && isValidId(goalId);
+
+      match /phases/{phaseId} {
+        allow get: if isWorkspaceMember() && isValidId(goalId) && isValidId(phaseId);
+        allow list: if isWorkspaceMember() && isValidId(goalId) && resource.data.orgId == 'main';
+        allow create: if isManager() && isValidId(goalId) && isValidId(phaseId)
+          && existsAfter(/databases/$(database)/documents/goals/$(goalId))
+          && isValidGoalPhase(incoming())
+          && incoming().goalId == goalId
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(goalId) && isValidId(phaseId)
+          && isValidGoalPhase(incoming())
+          && incoming().goalId == existing().goalId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isManager()
+            || (
+              isWorkspaceMember()
+              && (
+                (existing().assignedUid != '' && existing().assignedUid == request.auth.uid) ||
+                (existing().assignedEmployeeId != '' && myEmployeeId() != '' && existing().assignedEmployeeId == myEmployeeId())
+              )
+              && existing().status in ['not_started', 'working']
+              && incoming().status in ['working', 'review']
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            )
+          );
+        allow delete: if isManager() && isValidId(goalId) && isValidId(phaseId);
+      }
+    }
+
+    // ---------------------------------------------------------
+    // Reusable Goal Templates
+    // ---------------------------------------------------------
+    match /goalTemplates/{templateId} {
+      allow get: if isWorkspaceMember() && isValidId(templateId);
+      allow list: if isWorkspaceMember() && resource.data.orgId == 'main';
+      allow create: if isManager() && isValidId(templateId)
+        && isValidGoalTemplate(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isManager() && isValidId(templateId)
+        && isValidGoalTemplate(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'autoAssignMode', 'advanceOn', 'phases', 'updatedAt']);
+      allow delete: if isManager() && isValidId(templateId);
+    }
+
+    // ---------------------------------------------------------
+    // Announcements
+    // ---------------------------------------------------------
+    match /announcements/{announcementId} {
+      allow get: if isWorkspaceMember() && isValidId(announcementId);
+      allow list: if isWorkspaceMember() && resource.data.orgId == 'main';
+      allow create: if isManager() && isValidId(announcementId)
+        && isValidAnnouncement(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isManager() && isValidId(announcementId)
+        && isValidAnnouncement(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'departmentId', 'priority', 'pinned', 'updatedAt']);
+      allow delete: if isManager() && isValidId(announcementId);
+    }
+
+    // ---------------------------------------------------------
+    // Resources
+    // ---------------------------------------------------------
+    match /resources/{resourceId} {
+      allow get: if isWorkspaceMember() && isValidId(resourceId);
+      allow list: if isWorkspaceMember() && resource.data.orgId == 'main';
+      allow create: if isManager() && isValidId(resourceId)
+        && isValidResource(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isManager() && isValidId(resourceId)
+        && isValidResource(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'url', 'category', 'departmentId', 'updatedAt']);
+      allow delete: if isManager() && isValidId(resourceId);
+    }
+
+    // ---------------------------------------------------------
+    // Meta Seed Sentinel & Reminder Rules Config
+    // ---------------------------------------------------------
+    match /meta/{docId} {
+      allow get: if (isManager() && docId == 'seed') || (isWorkspaceMember() && docId == 'reminderRules');
+      allow list: if false;
+      allow create: if isManager() && (
+        (docId == 'seed' && isValidMetaSeed(incoming()) && incoming().seededBy == request.auth.uid && incoming().seededAt == request.time)
+        || (docId == 'reminderRules' && isValidReminderRules(incoming()) && incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time)
+      );
+      allow update: if isManager() && docId == 'reminderRules'
+        && isValidReminderRules(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['unconfirmedAfterHours', 'dueSoonBeforeHours', 'updatedBy', 'updatedAt']);
+      allow delete: if false;
+    }
+  }
+}

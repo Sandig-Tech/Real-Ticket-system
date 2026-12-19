@@ -1,0 +1,6 @@
+{
+  "name": "TaskFlow",
+  "description": "Company ticket workflow, Email/SMS reminder confirmation, real-time tracking, and automated multi-phase goal assignment workspace.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
