@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, CheckCircle2, Clock, ExternalLink, Play, Send } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { SubmitWorkModal } from './SubmitWorkModal';
@@ -18,6 +18,7 @@ import type { Employee, PrivateContact, Reminder, Ticket } from '../types';
 
 interface ConfirmLinkViewProps {
   token: string;
+  initialAction?: 'start' | 'done' | '';
   employees: Employee[];
   employeeContacts: Record<string, PrivateContact>;
   onBackToWorkspace: () => void;
@@ -26,12 +27,13 @@ interface ConfirmLinkViewProps {
 
 export function ConfirmLinkView({
   token,
+  initialAction = '',
   employees,
   employeeContacts,
   onBackToWorkspace,
   onNotify,
 }: ConfirmLinkViewProps) {
-  const { user, profile, isManager } = useAuth();
+  const { user, profile, isManager, logOut } = useAuth();
   const [ticket, setTicket] = useState<Ticket | null>(null);
   const [reminders, setReminders] = useState<Reminder[]>([]);
   const [loading, setLoading] = useState(true);
@@ -39,21 +41,38 @@ export function ConfirmLinkView({
   const [showSubmitModal, setShowSubmitModal] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(Date.now());
+  const autoActionHandledRef = useRef(false);
 
   const actorName = profile?.displayName || user?.displayName || 'Team Member';
+  const viewerUid = user?.uid || '';
+  const viewerEmployeeId = profile?.employeeId || '';
 
   const load = async () => {
+    if (!viewerUid) return;
     setLoading(true);
     setError(null);
     try {
-      const res = await lookupTicketByConfirmToken(token);
+      const res = await lookupTicketByConfirmToken(token, {
+        isManager,
+        uid: viewerUid,
+        employeeId: viewerEmployeeId,
+      });
       if (!res.ticket) {
-        setError('This confirmation link could not be found or you do not have access to view it.');
+        setError(
+          `This confirmation link could not be found for ${user?.email || 'your signed-in account'}. Make sure you signed in with the same email address that received this ticket.`
+        );
       }
       setTicket(res.ticket);
       setReminders(res.reminders);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load confirmation ticket.');
+      const msg = err instanceof Error ? err.message : '';
+      if (/permission|insufficient/i.test(msg)) {
+        setError(
+          `You are signed in as ${user?.email || 'a different account'}, which does not match this ticket's assignee. Switch to the invited Google account or ask your manager to verify your email in Team & Roles.`
+        );
+      } else {
+        setError(msg || 'Unable to load confirmation ticket.');
+      }
     } finally {
       setLoading(false);
     }
@@ -62,13 +81,37 @@ export function ConfirmLinkView({
   useEffect(() => {
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token]);
+  }, [token, viewerUid, viewerEmployeeId, isManager]);
 
   useEffect(() => {
     if (ticket?.status !== 'working') return;
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, [ticket?.status]);
+
+  // One-click email deep-link handling (?confirm=<token>&action=start|done)
+  useEffect(() => {
+    if (!initialAction || !ticket || !user || loading || autoActionHandledRef.current) return;
+    autoActionHandledRef.current = true;
+
+    const cleanActionFromUrl = () => {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('action');
+      window.history.replaceState({}, '', url.pathname + url.search);
+    };
+
+    if (initialAction === 'start' && ticket.status === 'not_started') {
+      cleanActionFromUrl();
+      void handleStart();
+    } else if (
+      initialAction === 'done' &&
+      (ticket.status === 'working' || ticket.status === 'not_started')
+    ) {
+      cleanActionFromUrl();
+      setShowSubmitModal(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialAction, ticket, user, loading]);
 
   const handleStart = async () => {
     if (!ticket || !user) return;
@@ -116,28 +159,28 @@ export function ConfirmLinkView({
   };
 
   const canStart = ticket?.status === 'not_started';
-  const canSubmit = ticket?.status === 'working' || (isManager && ticket?.status === 'not_started');
+  const canSubmit = ticket?.status === 'working' || ticket?.status === 'not_started';
   const statusMeta = ticket ? TICKET_STATUS_META[ticket.status] : null;
   const elapsed = ticket
     ? computeLiveElapsedSeconds(ticket.elapsedSeconds, ticket.trackingStartedAt, ticket.status, nowMs)
     : 0;
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
-      <div className="w-full max-w-xl">
-        <div className="flex items-center justify-between mb-5">
+    <div className="min-h-screen bg-[#F8FAFC] flex items-start sm:items-center justify-center p-4 sm:p-6">
+      <div className="w-full max-w-xl py-2 sm:py-0">
+        <div className="flex items-center justify-between mb-4 sm:mb-5">
           <div className="font-[Plus_Jakarta_Sans] text-lg font-bold text-slate-900">TaskFlow</div>
           <button
             type="button"
             onClick={onBackToWorkspace}
-            className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-slate-900 whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-slate-900 whitespace-nowrap py-1.5 px-2 -mr-2 rounded-lg active:bg-slate-200/60"
           >
             <ArrowLeft className="w-4 h-4" />
             Open workspace
           </button>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-6 md:p-8">
+        <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-7 md:p-8">
           {loading ? (
             <div className="space-y-4 animate-pulse">
               <div className="h-4 w-28 bg-slate-200 rounded" />
@@ -148,14 +191,32 @@ export function ConfirmLinkView({
           ) : error || !ticket ? (
             <div className="text-center py-6">
               <h1 className="text-lg font-semibold text-slate-900">Confirmation link unavailable</h1>
-              <p className="mt-2 text-sm text-slate-600">{error || 'This task link is invalid or restricted.'}</p>
-              <button
-                type="button"
-                onClick={onBackToWorkspace}
-                className="mt-5 px-4 py-2 text-sm font-medium text-white bg-[#1D4ED8] rounded-lg hover:bg-[#1E40AF]"
-              >
-                Return to dashboard
-              </button>
+              <p className="mt-2 text-sm text-slate-600 leading-relaxed">
+                {error || 'This task link is invalid or restricted.'}
+              </p>
+              <div className="mt-5 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => void load()}
+                  className="px-4 py-2.5 text-sm font-medium text-white bg-[#1D4ED8] rounded-lg hover:bg-[#1E40AF]"
+                >
+                  Retry access
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void logOut()}
+                  className="px-4 py-2.5 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+                >
+                  Switch Google account
+                </button>
+                <button
+                  type="button"
+                  onClick={onBackToWorkspace}
+                  className="px-4 py-2.5 text-sm font-medium text-slate-600 hover:text-slate-900"
+                >
+                  Open dashboard
+                </button>
+              </div>
             </div>
           ) : (
             <div>
@@ -227,7 +288,7 @@ export function ConfirmLinkView({
                   type="button"
                   disabled={!canStart || busy}
                   onClick={() => void handleStart()}
-                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium rounded-lg border transition-colors bg-[#1D4ED8] text-white border-[#1D4ED8] hover:bg-[#1E40AF] disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200 disabled:cursor-not-allowed"
+                  className="inline-flex items-center justify-center gap-2 px-4 py-3 text-sm font-medium rounded-lg border transition-colors bg-[#1D4ED8] text-white border-[#1D4ED8] hover:bg-[#1E40AF] disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200 disabled:cursor-not-allowed min-h-[44px]"
                 >
                   <Play className="w-4 h-4 shrink-0" />
                   <span>Confirm Received &amp; Start</span>
@@ -236,7 +297,7 @@ export function ConfirmLinkView({
                   type="button"
                   disabled={!canSubmit || busy}
                   onClick={() => setShowSubmitModal(true)}
-                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium rounded-lg border transition-colors bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700 disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200 disabled:cursor-not-allowed"
+                  className="inline-flex items-center justify-center gap-2 px-4 py-3 text-sm font-medium rounded-lg border transition-colors bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700 disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200 disabled:cursor-not-allowed min-h-[44px]"
                 >
                   <Send className="w-4 h-4 shrink-0" />
                   <span>Confirm Done &amp; Review</span>

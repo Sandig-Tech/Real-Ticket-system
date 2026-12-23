@@ -123,14 +123,14 @@ export function ResourcesView({
           ))}
         </div>
 
-        <div className="relative">
+        <div className="relative w-full sm:w-auto">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="search"
             value={searchText}
             onChange={(e) => setSearchText(e.target.value)}
             placeholder="Search resources..."
-            className="pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-lg w-56 focus:border-[#1D4ED8] focus:outline-none"
+            className="pl-9 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-lg w-full sm:w-56 focus:border-[#1D4ED8] focus:outline-none"
           />
         </div>
       </div>
@@ -239,7 +239,7 @@ export function ResourcesView({
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
               />
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Category</label>
                 <select

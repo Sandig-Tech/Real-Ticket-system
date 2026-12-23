@@ -54,7 +54,10 @@ export const MAX_LEN = {
   JOB_TITLE: 100,
   REVIEW_NOTE: 1000,
   COMPLETION_NOTE: 1000,
+  COMMENT: 1500,
+  SUBTASK_TITLE: 200,
   ACTIVITY_DETAIL: 500,
+  BROADCAST_SUMMARY: 200,
   TEMPLATE_NAME: 100,
   TEMPLATE_DESC: 500,
   SUBJECT: 200,
@@ -146,6 +149,8 @@ export interface Ticket {
   reviewNote: string;
   proofUrl?: string;
   completionNote?: string;
+  subtaskTotal?: number;
+  subtaskDone?: number;
   createdBy: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
@@ -160,6 +165,31 @@ export interface TicketActivity {
   actorUid: string;
   detail: string;
   createdAt?: Timestamp | null;
+}
+
+export interface TicketComment {
+  id: string;
+  orgId: 'main';
+  ticketId: string;
+  authorUid: string;
+  authorName: string;
+  authorRole: UserRole;
+  body: string;
+  createdAt?: Timestamp | null;
+}
+
+export interface TicketSubtask {
+  id: string;
+  orgId: 'main';
+  ticketId: string;
+  title: string;
+  done: boolean;
+  order: number;
+  doneByName: string;
+  doneAt: string;
+  createdBy: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
 }
 
 export interface Reminder {
@@ -259,10 +289,23 @@ export interface Announcement {
   departmentId: string;
   priority: AnnouncementPriority;
   pinned: boolean;
+  requireAck?: boolean;
+  broadcastedAt?: string;
+  broadcastSummary?: string;
   authorName: string;
   createdBy: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
+}
+
+export interface AnnouncementAck {
+  id: string;
+  orgId: 'main';
+  announcementId: string;
+  uid: string;
+  displayName: string;
+  employeeId: string;
+  acknowledgedAt?: Timestamp | null;
 }
 
 export interface ResourceItem {

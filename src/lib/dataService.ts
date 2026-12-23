@@ -53,6 +53,7 @@ import {
   type TicketActivity,
   type TicketActivityAction,
   type TicketPriority,
+  type TicketSubtask,
   type UserProfile,
   type UserRole,
 } from '../types';
@@ -808,6 +809,219 @@ export async function fetchTicketActivity(ticketId: string): Promise<TicketActiv
   }
 }
 
+export async function addTicketComment(params: {
+  ticketId: string;
+  authorUid: string;
+  authorName: string;
+  authorRole: UserRole;
+  body: string;
+}): Promise<string> {
+  const body = clip(params.body, MAX_LEN.COMMENT);
+  if (!body) throw new Error('Comment cannot be empty.');
+  const commentId = generateId('cmt');
+  try {
+    await setDoc(doc(db, 'tickets', params.ticketId, 'comments', commentId), {
+      orgId: ORG_ID,
+      ticketId: params.ticketId,
+      authorUid: params.authorUid,
+      authorName: clip(params.authorName, MAX_LEN.NAME),
+      authorRole: params.authorRole,
+      body,
+      createdAt: serverTimestamp(),
+    });
+    return commentId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `tickets/${params.ticketId}/comments/${commentId}`);
+  }
+}
+
+export async function deleteTicketComment(ticketId: string, commentId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'tickets', ticketId, 'comments', commentId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `tickets/${ticketId}/comments/${commentId}`);
+  }
+}
+
+export async function addTicketSubtask(params: {
+  ticketId: string;
+  title: string;
+  actorUid: string;
+  existingCount: number;
+  existingDone: number;
+}): Promise<string> {
+  const title = clip(params.title, MAX_LEN.SUBTASK_TITLE);
+  if (!title) throw new Error('Subtask title cannot be empty.');
+  const subtaskId = generateId('sub');
+  const nextTotal = Math.min(200, params.existingCount + 1);
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'tickets', params.ticketId, 'subtasks', subtaskId), {
+      orgId: ORG_ID,
+      ticketId: params.ticketId,
+      title,
+      done: false,
+      order: nextTotal,
+      doneByName: '',
+      doneAt: '',
+      createdBy: params.actorUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'tickets', params.ticketId), {
+      subtaskTotal: nextTotal,
+      subtaskDone: Math.min(nextTotal, Math.max(0, params.existingDone)),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    return subtaskId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `tickets/${params.ticketId}/subtasks/${subtaskId}`);
+  }
+}
+
+export async function toggleTicketSubtask(params: {
+  ticketId: string;
+  subtask: TicketSubtask;
+  nextDone: boolean;
+  actorName: string;
+  currentDoneCount: number;
+}): Promise<void> {
+  const nextDoneCount = Math.max(
+    0,
+    Math.min(200, params.currentDoneCount + (params.nextDone ? 1 : -1))
+  );
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'tickets', params.ticketId, 'subtasks', params.subtask.id), {
+      done: params.nextDone,
+      doneByName: params.nextDone ? clip(params.actorName, MAX_LEN.NAME) : '',
+      doneAt: params.nextDone ? new Date().toISOString() : '',
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'tickets', params.ticketId), {
+      subtaskDone: nextDoneCount,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `tickets/${params.ticketId}/subtasks/${params.subtask.id}`
+    );
+  }
+}
+
+export async function deleteTicketSubtask(params: {
+  ticketId: string;
+  subtask: TicketSubtask;
+  existingCount: number;
+  existingDone: number;
+}): Promise<void> {
+  const nextTotal = Math.max(0, params.existingCount - 1);
+  const nextDone = Math.max(0, Math.min(nextTotal, params.existingDone - (params.subtask.done ? 1 : 0)));
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'tickets', params.ticketId, 'subtasks', params.subtask.id));
+    batch.update(doc(db, 'tickets', params.ticketId), {
+      subtaskTotal: nextTotal,
+      subtaskDone: nextDone,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.DELETE,
+      `tickets/${params.ticketId}/subtasks/${params.subtask.id}`
+    );
+  }
+}
+
+export async function bulkUpdateTickets(params: {
+  actorUid: string;
+  actorName: string;
+  tickets: Ticket[];
+  action: 'reassign' | 'complete' | 'cancel';
+  assignee?: Employee | null;
+}): Promise<void> {
+  if (params.tickets.length === 0) return;
+  const nowIso = new Date().toISOString();
+  try {
+    const batch = writeBatch(db);
+    for (const t of params.tickets) {
+      if (params.action === 'reassign') {
+        const emp = params.assignee ?? null;
+        batch.update(doc(db, 'tickets', t.id), {
+          assigneeId: clip(emp?.id ?? '', MAX_LEN.ID),
+          assigneeName: clip(emp?.name ?? 'Unassigned', MAX_LEN.NAME),
+          assigneeUid: clip(emp?.linkedUid ?? '', MAX_LEN.ID),
+          departmentId: clip(emp?.departmentId || t.departmentId, MAX_LEN.ID),
+          updatedAt: serverTimestamp(),
+        });
+        if (t.confirmToken) {
+          batch.update(doc(db, 'confirmTokens', t.confirmToken), {
+            assigneeUid: clip(emp?.linkedUid ?? '', MAX_LEN.ID),
+          });
+        }
+        appendActivityInBatch(batch, {
+          ticketId: t.id,
+          action: 'edited',
+          actorUid: params.actorUid,
+          actorName: params.actorName,
+          detail: emp ? `Bulk reassigned to ${emp.name}.` : 'Bulk unassigned.',
+        });
+      } else if (params.action === 'complete') {
+        if (t.status === 'completed' || t.status === 'cancelled') continue;
+        batch.update(doc(db, 'tickets', t.id), {
+          status: 'completed',
+          completedAt: nowIso,
+          trackingStartedAt: '',
+          updatedAt: serverTimestamp(),
+        });
+        appendActivityInBatch(batch, {
+          ticketId: t.id,
+          action: 'approved',
+          actorUid: params.actorUid,
+          actorName: params.actorName,
+          detail: 'Marked completed via bulk action.',
+        });
+      } else if (params.action === 'cancel') {
+        if (t.status === 'cancelled') continue;
+        batch.update(doc(db, 'tickets', t.id), {
+          status: 'cancelled',
+          trackingStartedAt: '',
+          updatedAt: serverTimestamp(),
+        });
+        appendActivityInBatch(batch, {
+          ticketId: t.id,
+          action: 'cancelled',
+          actorUid: params.actorUid,
+          actorName: params.actorName,
+          detail: 'Cancelled via bulk action.',
+        });
+      }
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'tickets/bulk');
+  }
+}
+
+export interface LaunchedDispatchMeta {
+  ticketId: string;
+  ticketCode: string;
+  ticketTitle: string;
+  instructions: string;
+  deadline: string;
+  phaseLabel: string;
+  confirmToken: string;
+  recipientName: string;
+  recipientEmail: string;
+  recipientPhone: string;
+}
+
 // ------------------------------------------------------------
 // Two-Button Confirmation Engine & Phase Auto-Progression
 // ------------------------------------------------------------
@@ -822,7 +1036,7 @@ async function advanceGoalToNextPhaseInBatch(params: {
   currentAssigneeUid: string;
   employees: Employee[];
   employeeContacts: Record<string, PrivateContact>;
-}): Promise<{ advancedToLabel: string | null; goalCompleted: boolean }> {
+}): Promise<{ advancedToLabel: string | null; goalCompleted: boolean; launchedDispatch?: LaunchedDispatchMeta | null }> {
   const goalSnap = await getDoc(doc(db, 'goals', params.goalId));
   if (!goalSnap.exists()) return { advancedToLabel: null, goalCompleted: false };
   const goal = { id: goalSnap.id, ...(goalSnap.data() as Omit<Goal, 'id'>) };
@@ -955,14 +1169,17 @@ async function advanceGoalToNextPhaseInBatch(params: {
     detail: `Auto-assigned Phase ${nextPhase.code} to ${nextEmployee?.name ?? params.currentAssigneeName}.`,
   });
 
+  let launchedDispatch: LaunchedDispatchMeta | null = null;
   if (nextEmployee) {
     const contact = params.employeeContacts[nextEmployee.id];
+    const nextTitle = clip(`${goal.title} — ${nextPhase.code} ${nextPhase.title}`, MAX_LEN.TITLE);
+    const nextInstr = nextPhase.instructions || goal.objective;
     const { emailId, emailDoc, smsId, smsDoc } = buildReminderPayloads({
       actorUid: params.actorUid,
       ticketId: nextTicketId,
       ticketCode: nextCode,
-      ticketTitle: clip(`${goal.title} — ${nextPhase.code} ${nextPhase.title}`, MAX_LEN.TITLE),
-      instructions: nextPhase.instructions || goal.objective,
+      ticketTitle: nextTitle,
+      instructions: nextInstr,
       deadline: nextDeadline,
       phaseLabel: nextPhase.code,
       confirmToken: nextToken,
@@ -974,9 +1191,21 @@ async function advanceGoalToNextPhaseInBatch(params: {
     });
     params.batch.set(doc(db, 'reminders', emailId), emailDoc);
     params.batch.set(doc(db, 'reminders', smsId), smsDoc);
+    launchedDispatch = {
+      ticketId: nextTicketId,
+      ticketCode: nextCode,
+      ticketTitle: nextTitle,
+      instructions: nextInstr,
+      deadline: nextDeadline,
+      phaseLabel: nextPhase.code,
+      confirmToken: nextToken,
+      recipientName: nextEmployee.name,
+      recipientEmail: contact?.gmail || '',
+      recipientPhone: contact?.smsNumber || '',
+    };
   }
 
-  return { advancedToLabel: nextPhase.code, goalCompleted: false };
+  return { advancedToLabel: nextPhase.code, goalCompleted: false, launchedDispatch };
 }
 
 export async function confirmTicketStarted(
@@ -1033,7 +1262,11 @@ export async function confirmTicketSubmittedForReview(params: {
   employeeContacts: Record<string, PrivateContact>;
   proofUrl?: string;
   completionNote?: string;
-}): Promise<{ advancedToLabel: string | null; goalCompleted: boolean }> {
+}): Promise<{
+  advancedToLabel: string | null;
+  goalCompleted: boolean;
+  launchedDispatch: LaunchedDispatchMeta | null;
+}> {
   const {
     actorUid,
     actorName,
@@ -1052,8 +1285,8 @@ export async function confirmTicketSubmittedForReview(params: {
   }
   const trimmedNote = clip(completionNote, MAX_LEN.COMPLETION_NOTE);
 
-  if (ticket.status !== 'working' && !(isManager && ticket.status === 'not_started')) {
-    return { advancedToLabel: null, goalCompleted: false };
+  if (ticket.status !== 'working' && ticket.status !== 'not_started') {
+    return { advancedToLabel: null, goalCompleted: false, launchedDispatch: null };
   }
 
   const nowIso = new Date().toISOString();
@@ -1065,17 +1298,22 @@ export async function confirmTicketSubmittedForReview(params: {
 
   let advancedToLabel: string | null = null;
   let goalCompleted = false;
+  let launchedDispatch: LaunchedDispatchMeta | null = null;
 
   try {
     const batch = writeBatch(db);
-    batch.update(doc(db, 'tickets', ticket.id), {
+    const ticketUpdate: Record<string, unknown> = {
       status: 'review',
       workSubmittedAt: nowIso,
       elapsedSeconds: totalSeconds,
       proofUrl: trimmedProof,
       completionNote: trimmedNote,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (!ticket.receivedConfirmedAt) {
+      ticketUpdate.receivedConfirmedAt = nowIso;
+    }
+    batch.update(doc(db, 'tickets', ticket.id), ticketUpdate);
     for (const r of ticketReminders) {
       if (r.deliveryStatus === 'sent' || r.deliveryStatus === 'started') {
         batch.update(doc(db, 'reminders', r.id), {
@@ -1120,11 +1358,12 @@ export async function confirmTicketSubmittedForReview(params: {
           });
           advancedToLabel = adv.advancedToLabel;
           goalCompleted = adv.goalCompleted;
+          launchedDispatch = adv.launchedDispatch ?? null;
         }
       }
     }
     await batch.commit();
-    return { advancedToLabel, goalCompleted };
+    return { advancedToLabel, goalCompleted, launchedDispatch };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `tickets/${ticket.id}`);
   }
@@ -1139,11 +1378,16 @@ export async function managerReviewTicket(params: {
   reviewNote: string;
   employees: Employee[];
   employeeContacts: Record<string, PrivateContact>;
-}): Promise<{ advancedToLabel: string | null; goalCompleted: boolean }> {
+}): Promise<{
+  advancedToLabel: string | null;
+  goalCompleted: boolean;
+  launchedDispatch: LaunchedDispatchMeta | null;
+}> {
   const { actorUid, actorName, ticket, ticketReminders, decision, reviewNote, employees, employeeContacts } = params;
   const nowIso = new Date().toISOString();
   let advancedToLabel: string | null = null;
   let goalCompleted = false;
+  let launchedDispatch: LaunchedDispatchMeta | null = null;
 
   try {
     const batch = writeBatch(db);
@@ -1184,6 +1428,7 @@ export async function managerReviewTicket(params: {
           });
           advancedToLabel = adv.advancedToLabel;
           goalCompleted = adv.goalCompleted;
+          launchedDispatch = adv.launchedDispatch ?? null;
         }
       }
     } else if (decision === 'revise') {
@@ -1265,39 +1510,67 @@ export async function managerReviewTicket(params: {
     }
 
     await batch.commit();
-    return { advancedToLabel, goalCompleted };
+    return { advancedToLabel, goalCompleted, launchedDispatch };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `tickets/${ticket.id}`);
   }
 }
 
-export async function lookupTicketByConfirmToken(token: string): Promise<{
+export async function lookupTicketByConfirmToken(
+  token: string,
+  viewer?: { isManager: boolean; uid: string; employeeId: string }
+): Promise<{
   ticket: Ticket | null;
   reminders: Reminder[];
 }> {
-  if (!token) return { ticket: null, reminders: [] };
+  const cleanToken = token.trim();
+  if (!cleanToken) return { ticket: null, reminders: [] };
   try {
-    const tokenSnap = await getDoc(doc(db, 'confirmTokens', token));
+    const tokenSnap = await getDoc(doc(db, 'confirmTokens', cleanToken));
     if (!tokenSnap.exists()) return { ticket: null, reminders: [] };
     const { ticketId } = tokenSnap.data() as { ticketId: string };
     const ticketSnap = await getDoc(doc(db, 'tickets', ticketId));
     if (!ticketSnap.exists()) return { ticket: null, reminders: [] };
     const ticket = { id: ticketSnap.id, ...(ticketSnap.data() as Omit<Ticket, 'id'>) };
 
-    const rSnap = await getDocs(
-      query(
-        collection(db, 'reminders'),
-        where('orgId', '==', ORG_ID),
-        where('ticketId', '==', ticketId),
-        limit(20)
-      )
-    );
-    const reminders = rSnap.docs.map(
-      (d) => ({ id: d.id, ...(d.data() as Omit<Reminder, 'id'>) })
-    );
+    let reminders: Reminder[] = [];
+    try {
+      const remQuery = viewer?.isManager
+        ? query(
+            collection(db, 'reminders'),
+            where('orgId', '==', ORG_ID),
+            where('ticketId', '==', ticketId),
+            limit(20)
+          )
+        : viewer?.employeeId
+          ? query(
+              collection(db, 'reminders'),
+              where('orgId', '==', ORG_ID),
+              where('recipientId', '==', viewer.employeeId),
+              limit(50)
+            )
+          : viewer?.uid
+            ? query(
+                collection(db, 'reminders'),
+                where('orgId', '==', ORG_ID),
+                where('recipientUid', '==', viewer.uid),
+                limit(50)
+              )
+            : null;
+      if (remQuery) {
+        const rSnap = await getDocs(remQuery);
+        reminders = rSnap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<Reminder, 'id'>) }))
+          .filter((r) => r.ticketId === ticketId);
+      }
+    } catch {
+      // Never block ticket confirmation if reminder log query fails
+      reminders = [];
+    }
+
     return { ticket, reminders };
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, `confirmTokens/${token}`);
+    handleFirestoreError(error, OperationType.GET, `confirmTokens/${cleanToken}`);
   }
 }
 
@@ -1323,13 +1596,14 @@ export async function createGoalWithPhases(params: {
   }>;
   employees: Employee[];
   employeeContacts: Record<string, PrivateContact>;
-}): Promise<string> {
+}): Promise<{ goalId: string; launchedDispatch: LaunchedDispatchMeta | null }> {
   const title = clip(params.title, MAX_LEN.TITLE);
   if (!title) throw new Error('Goal title is required.');
   if (params.phases.length === 0) throw new Error('Add at least one phase to this goal.');
 
   const goalId = generateId('goal');
   const firstPhase = params.phases[0];
+  let launchedDispatch: LaunchedDispatchMeta | null = null;
 
   try {
     const batch = writeBatch(db);
@@ -1445,12 +1719,24 @@ export async function createGoalWithPhases(params: {
           });
           batch.set(doc(db, 'reminders', emailId), emailDoc);
           batch.set(doc(db, 'reminders', smsId), smsDoc);
+          launchedDispatch = {
+            ticketId,
+            ticketCode: code,
+            ticketTitle: tTitle,
+            instructions: tInstructions,
+            deadline,
+            phaseLabel: p.code || '1.1',
+            confirmToken,
+            recipientName: emp.name,
+            recipientEmail: contact?.gmail || '',
+            recipientPhone: contact?.smsNumber || '',
+          };
         }
       }
     });
 
     await batch.commit();
-    return goalId;
+    return { goalId, launchedDispatch };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `goals/${goalId}`);
   }
@@ -1463,7 +1749,7 @@ export async function launchDraftGoal(params: {
   firstPhase: GoalPhase;
   employees: Employee[];
   employeeContacts: Record<string, PrivateContact>;
-}): Promise<void> {
+}): Promise<LaunchedDispatchMeta | null> {
   const { actorUid, actorName, goal, firstPhase, employees, employeeContacts } = params;
   const emp = employees.find((e) => e.id === firstPhase.assignedEmployeeId) ?? null;
   const ticketId = generateId('tkt');
@@ -1527,6 +1813,7 @@ export async function launchDraftGoal(params: {
       actorName,
       detail: `Launched Phase ${firstPhase.code} of goal "${goal.title}".`,
     });
+    let launchedDispatch: LaunchedDispatchMeta | null = null;
     if (emp) {
       const contact = employeeContacts[emp.id];
       const { emailId, emailDoc, smsId, smsDoc } = buildReminderPayloads({
@@ -1546,8 +1833,21 @@ export async function launchDraftGoal(params: {
       });
       batch.set(doc(db, 'reminders', emailId), emailDoc);
       batch.set(doc(db, 'reminders', smsId), smsDoc);
+      launchedDispatch = {
+        ticketId,
+        ticketCode: code,
+        ticketTitle: tTitle,
+        instructions: tInstructions,
+        deadline,
+        phaseLabel: firstPhase.code,
+        confirmToken,
+        recipientName: emp.name,
+        recipientEmail: contact?.gmail || '',
+        recipientPhone: contact?.smsNumber || '',
+      };
     }
     await batch.commit();
+    return launchedDispatch;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `goals/${goal.id}`);
   }
@@ -1571,7 +1871,7 @@ export async function manualAdvancePhase(params: {
   phase: GoalPhase;
   employees: Employee[];
   employeeContacts: Record<string, PrivateContact>;
-}): Promise<{ advancedToLabel: string | null; goalCompleted: boolean }> {
+}): Promise<{ advancedToLabel: string | null; goalCompleted: boolean; launchedDispatch?: LaunchedDispatchMeta | null }> {
   try {
     const batch = writeBatch(db);
     const res = await advanceGoalToNextPhaseInBatch({
@@ -1666,6 +1966,7 @@ export async function saveAnnouncement(
     departmentId: string;
     priority: AnnouncementPriority;
     pinned: boolean;
+    requireAck?: boolean;
   }
 ): Promise<string> {
   const title = clip(input.title, MAX_LEN.TITLE);
@@ -1681,6 +1982,7 @@ export async function saveAnnouncement(
         departmentId: clip(input.departmentId || 'all', MAX_LEN.ID),
         priority: input.priority,
         pinned: Boolean(input.pinned),
+        requireAck: Boolean(input.requireAck),
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -1691,6 +1993,9 @@ export async function saveAnnouncement(
         departmentId: clip(input.departmentId || 'all', MAX_LEN.ID),
         priority: input.priority,
         pinned: Boolean(input.pinned),
+        requireAck: Boolean(input.requireAck),
+        broadcastedAt: '',
+        broadcastSummary: '',
         authorName: clip(authorName || 'Manager', MAX_LEN.NAME),
         createdBy: actorUid,
         createdAt: serverTimestamp(),
@@ -1703,6 +2008,45 @@ export async function saveAnnouncement(
       error,
       input.id ? OperationType.UPDATE : OperationType.CREATE,
       `announcements/${id}`
+    );
+  }
+}
+
+export async function recordAnnouncementBroadcast(
+  announcementId: string,
+  summary: string
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'announcements', announcementId), {
+      broadcastedAt: new Date().toISOString(),
+      broadcastSummary: clip(summary, MAX_LEN.BROADCAST_SUMMARY),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `announcements/${announcementId}`);
+  }
+}
+
+export async function acknowledgeAnnouncement(params: {
+  announcementId: string;
+  uid: string;
+  displayName: string;
+  employeeId: string;
+}): Promise<void> {
+  try {
+    await setDoc(doc(db, 'announcements', params.announcementId, 'acks', params.uid), {
+      orgId: ORG_ID,
+      announcementId: params.announcementId,
+      uid: params.uid,
+      displayName: clip(params.displayName || 'Team Member', MAX_LEN.NAME),
+      employeeId: clip(params.employeeId, MAX_LEN.ID),
+      acknowledgedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.CREATE,
+      `announcements/${params.announcementId}/acks/${params.uid}`
     );
   }
 }

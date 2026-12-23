@@ -5,23 +5,23 @@ export function SignInScreen({ hasConfirmToken }: { hasConfirmToken: boolean }) 
   const { signIn, authError } = useAuth();
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
+    <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-4 sm:p-6">
       <div className="w-full max-w-4xl grid md:grid-cols-12 bg-white border border-slate-200 rounded-xl overflow-hidden">
         {/* Left editorial summary */}
-        <div className="md:col-span-7 p-8 md:p-10 flex flex-col justify-between bg-white border-b md:border-b-0 md:border-r border-slate-200">
+        <div className="md:col-span-7 p-6 sm:p-8 md:p-10 flex flex-col justify-between bg-white border-b md:border-b-0 md:border-r border-slate-200">
           <div>
             <div className="font-[Plus_Jakarta_Sans] text-lg font-bold tracking-tight text-slate-900">
               TaskFlow
             </div>
-            <h1 className="mt-8 text-3xl md:text-[34px] font-semibold leading-tight tracking-tight text-slate-900">
+            <h1 className="mt-6 sm:mt-8 text-2xl sm:text-3xl md:text-[34px] font-semibold leading-tight tracking-tight text-slate-900">
               Structured tickets, live confirmations, and phased handoffs.
             </h1>
-            <p className="mt-4 text-sm text-slate-600 leading-relaxed max-w-md">
+            <p className="mt-3 sm:mt-4 text-sm text-slate-600 leading-relaxed max-w-md">
               Assign work with clear instructions and deadlines, send Gmail and SMS reminders with two-step confirmation links, and advance multi-phase goals automatically.
             </p>
           </div>
 
-          <div className="mt-10 pt-6 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs text-slate-600">
+          <div className="mt-7 sm:mt-10 pt-5 sm:pt-6 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs text-slate-600">
             <div className="flex items-start gap-2">
               <Mail className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
               <div>

@@ -1,8 +1,10 @@
-import { ArrowRight, Clock, Database, Mail, Plus, Target } from 'lucide-react';
+import { ArrowRight, Clock, Database, Mail, Plus, Target, Users } from 'lucide-react';
 import {
+  computeEmployeeMetrics,
   computeLiveElapsedSeconds,
   formatDuration,
   formatShortDate,
+  formatShortDuration,
   isOverdue,
   TICKET_STATUS_META,
 } from '../lib/format';
@@ -10,6 +12,7 @@ import type {
   Announcement,
   AppTab,
   Department,
+  Employee,
   Goal,
   Reminder,
   Ticket,
@@ -20,6 +23,7 @@ interface DashboardViewProps {
   reminders: Reminder[];
   goals: Goal[];
   departments: Department[];
+  employees: Employee[];
   announcements: Announcement[];
   nowMs: number;
   nudgeCount?: number;
@@ -38,6 +42,7 @@ export function DashboardView({
   reminders,
   goals,
   departments,
+  employees,
   announcements,
   nowMs,
   nudgeCount = 0,
@@ -65,6 +70,11 @@ export function DashboardView({
   const pinnedAnnouncements = announcements.filter((a) => a.pinned).slice(0, 2);
 
   const deptMap = new Map(departments.map((d) => [d.id, d.name]));
+  const teamMetrics = isManager
+    ? computeEmployeeMetrics(employees, tickets, nowMs).sort(
+        (a, b) => b.overdue - a.overdue || b.active - a.active || b.completed - a.completed
+      )
+    : [];
 
   if (loading) {
     return (
@@ -352,6 +362,80 @@ export function DashboardView({
           ) : null}
         </div>
       </div>
+
+      {/* Team Workload & Performance (managers) */}
+      {isManager && teamMetrics.length > 0 ? (
+        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-2">
+              <Users className="w-4 h-4 text-slate-500" />
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">Team Workload &amp; Performance</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Per-member active load, overdue count, and average turnaround time
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('team')}
+              className="inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] hover:text-[#1E40AF] whitespace-nowrap shrink-0"
+            >
+              Manage team
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/60 text-xs font-medium text-slate-500">
+                  <th className="py-2.5 px-6 whitespace-nowrap">Member</th>
+                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Active</th>
+                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Review</th>
+                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Completed</th>
+                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Overdue</th>
+                  <th className="py-2.5 px-4 text-right whitespace-nowrap">Avg Turnaround</th>
+                  <th className="py-2.5 px-6 text-right whitespace-nowrap">Tracked Time</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {teamMetrics.map((m) => (
+                  <tr key={m.employee.id} className="hover:bg-slate-50/70 transition-colors">
+                    <td className="py-3 px-6 whitespace-nowrap">
+                      <div className="font-medium text-slate-900">{m.employee.name}</div>
+                      <div className="text-xs text-slate-500">
+                        {deptMap.get(m.employee.departmentId) || m.employee.jobTitle || 'Team Member'}
+                      </div>
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono text-xs tabular-nums text-slate-800">
+                      {m.active}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono text-xs tabular-nums text-amber-700">
+                      {m.review}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono text-xs tabular-nums text-emerald-700">
+                      {m.completed}
+                    </td>
+                    <td
+                      className={`py-3 px-4 text-right font-mono text-xs tabular-nums ${
+                        m.overdue > 0 ? 'text-red-700 font-semibold' : 'text-slate-400'
+                      }`}
+                    >
+                      {m.overdue}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono text-xs tabular-nums text-slate-700">
+                      {formatShortDuration(m.avgTurnaroundSeconds)}
+                    </td>
+                    <td className="py-3 px-6 text-right font-mono text-xs tabular-nums text-slate-700">
+                      {formatShortDuration(m.totalTrackedSeconds)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
     </div>
   );
 }

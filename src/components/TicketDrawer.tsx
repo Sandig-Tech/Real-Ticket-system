@@ -1,12 +1,16 @@
 import { useEffect, useState } from 'react';
+import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
 import {
   CheckCircle2,
+  CheckSquare,
   Clock,
   Copy,
   ExternalLink,
   History,
   Mail,
+  MessageSquare,
   Play,
+  Plus,
   RotateCcw,
   Save,
   Send,
@@ -14,16 +18,26 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { db, ORG_ID } from '../lib/firebase';
 import { SubmitWorkModal } from './SubmitWorkModal';
 import { SendEmailModal } from './SendEmailModal';
+import {
+  autoDispatchIfConfigured,
+  type ProviderStatus,
+} from '../lib/dispatchService';
 import type { EmailDraftPayload } from '../lib/gmailService';
 import {
+  addTicketComment,
+  addTicketSubtask,
   confirmTicketStarted,
   confirmTicketSubmittedForReview,
   deleteTicket,
+  deleteTicketComment,
+  deleteTicketSubtask,
   fetchTicketActivity,
   managerReviewTicket,
   resendTicketReminders,
+  toggleTicketSubtask,
   updateTicketDetails,
 } from '../lib/dataService';
 import {
@@ -39,14 +53,17 @@ import {
   TICKET_STATUS_META,
   toDateTimeLocalValue,
 } from '../lib/format';
-import type {
-  Department,
-  Employee,
-  PrivateContact,
-  Reminder,
-  Ticket,
-  TicketActivity,
-  TicketPriority,
+import {
+  MAX_LEN,
+  type Department,
+  type Employee,
+  type PrivateContact,
+  type Reminder,
+  type Ticket,
+  type TicketActivity,
+  type TicketComment,
+  type TicketPriority,
+  type TicketSubtask,
 } from '../types';
 
 interface TicketDrawerProps {
@@ -59,6 +76,7 @@ interface TicketDrawerProps {
   actorName: string;
   currentEmployeeId: string;
   isManager: boolean;
+  providerStatus: ProviderStatus;
   nowMs: number;
   onClose: () => void;
   onNotify: (tone: 'success' | 'info' | 'error', text: string) => void;
@@ -74,6 +92,7 @@ export function TicketDrawer({
   actorName,
   currentEmployeeId,
   isManager,
+  providerStatus,
   nowMs,
   onClose,
   onNotify,
@@ -86,6 +105,17 @@ export function TicketDrawer({
 
   const [activity, setActivity] = useState<TicketActivity[]>([]);
   const [loadingActivity, setLoadingActivity] = useState(true);
+
+  const [comments, setComments] = useState<TicketComment[]>([]);
+  const [loadingComments, setLoadingComments] = useState(true);
+  const [commentText, setCommentText] = useState('');
+  const [postingComment, setPostingComment] = useState(false);
+
+  const [subtasks, setSubtasks] = useState<TicketSubtask[]>([]);
+  const [loadingSubtasks, setLoadingSubtasks] = useState(true);
+  const [newSubtaskTitle, setNewSubtaskTitle] = useState('');
+  const [addingSubtask, setAddingSubtask] = useState(false);
+  const [busySubtaskId, setBusySubtaskId] = useState<string | null>(null);
 
   const [title, setTitle] = useState(ticket.title);
   const [instructions, setInstructions] = useState(ticket.instructions);
@@ -111,6 +141,138 @@ export function TicketDrawer({
     void loadActivity();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ticket.id, ticket.status, ticket.updatedAt?.toMillis?.()]);
+
+  useEffect(() => {
+    setLoadingComments(true);
+    const q = query(
+      collection(db, 'tickets', ticket.id, 'comments'),
+      where('orgId', '==', ORG_ID),
+      limit(100)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const items = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<TicketComment, 'id'>) }))
+          .sort((a, b) => (a.createdAt?.toMillis?.() ?? 0) - (b.createdAt?.toMillis?.() ?? 0));
+        setComments(items);
+        setLoadingComments(false);
+      },
+      () => {
+        setComments([]);
+        setLoadingComments(false);
+      }
+    );
+    return () => unsub();
+  }, [ticket.id]);
+
+  useEffect(() => {
+    setLoadingSubtasks(true);
+    const q = query(
+      collection(db, 'tickets', ticket.id, 'subtasks'),
+      where('orgId', '==', ORG_ID),
+      limit(100)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const items = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<TicketSubtask, 'id'>) }))
+          .sort((a, b) => a.order - b.order);
+        setSubtasks(items);
+        setLoadingSubtasks(false);
+      },
+      () => {
+        setSubtasks([]);
+        setLoadingSubtasks(false);
+      }
+    );
+    return () => unsub();
+  }, [ticket.id]);
+
+  const handleAddSubtask = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newSubtaskTitle.trim()) return;
+    setAddingSubtask(true);
+    try {
+      const doneCount = subtasks.filter((s) => s.done).length;
+      await addTicketSubtask({
+        ticketId: ticket.id,
+        title: newSubtaskTitle,
+        actorUid: currentUid,
+        existingCount: subtasks.length,
+        existingDone: doneCount,
+      });
+      setNewSubtaskTitle('');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Unable to add subtask.');
+    } finally {
+      setAddingSubtask(false);
+    }
+  };
+
+  const handleToggleSubtask = async (sub: TicketSubtask) => {
+    setBusySubtaskId(sub.id);
+    try {
+      const doneCount = subtasks.filter((s) => s.done).length;
+      await toggleTicketSubtask({
+        ticketId: ticket.id,
+        subtask: sub,
+        nextDone: !sub.done,
+        actorName,
+        currentDoneCount: doneCount,
+      });
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Unable to update subtask.');
+    } finally {
+      setBusySubtaskId(null);
+    }
+  };
+
+  const handleDeleteSubtask = async (sub: TicketSubtask) => {
+    setBusySubtaskId(sub.id);
+    try {
+      const doneCount = subtasks.filter((s) => s.done).length;
+      await deleteTicketSubtask({
+        ticketId: ticket.id,
+        subtask: sub,
+        existingCount: subtasks.length,
+        existingDone: doneCount,
+      });
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Unable to remove subtask.');
+    } finally {
+      setBusySubtaskId(null);
+    }
+  };
+
+  const handlePostComment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!commentText.trim()) return;
+    setPostingComment(true);
+    try {
+      await addTicketComment({
+        ticketId: ticket.id,
+        authorUid: currentUid,
+        authorName: actorName,
+        authorRole: isManager ? 'manager' : 'staff',
+        body: commentText,
+      });
+      setCommentText('');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Unable to post comment.');
+    } finally {
+      setPostingComment(false);
+    }
+  };
+
+  const handleDeleteComment = async (commentId: string) => {
+    try {
+      await deleteTicketComment(ticket.id, commentId);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Unable to delete comment.');
+    }
+  };
 
   const ticketReminders = reminders.filter((r) => r.ticketId === ticket.id);
   const statusMeta = TICKET_STATUS_META[ticket.status];
@@ -167,7 +329,17 @@ export function TicketDrawer({
       });
       setShowSubmitModal(false);
       if (res.advancedToLabel) {
-        onNotify('success', `Submitted for review. Phase ${res.advancedToLabel} auto-assigned.`);
+        let suffix = '';
+        if (res.launchedDispatch) {
+          const disp = await autoDispatchIfConfigured({
+            status: providerStatus,
+            request: res.launchedDispatch,
+            actorUid: currentUid,
+            actorName,
+          });
+          if (disp) suffix = ` ${disp.text}`;
+        }
+        onNotify('success', `Submitted for review. Phase ${res.advancedToLabel} auto-assigned.${suffix}`);
       } else if (res.goalCompleted) {
         onNotify('success', 'Submitted for review. All goal phases completed.');
       } else {
@@ -194,10 +366,20 @@ export function TicketDrawer({
         employeeContacts,
       });
       if (decision === 'approve') {
+        let suffix = '';
+        if (res.launchedDispatch) {
+          const disp = await autoDispatchIfConfigured({
+            status: providerStatus,
+            request: res.launchedDispatch,
+            actorUid: currentUid,
+            actorName,
+          });
+          if (disp) suffix = ` ${disp.text}`;
+        }
         onNotify(
           'success',
           res.advancedToLabel
-            ? `Ticket approved & Phase ${res.advancedToLabel} unlocked.`
+            ? `Ticket approved & Phase ${res.advancedToLabel} unlocked.${suffix}`
             : 'Ticket approved and marked Completed.'
         );
       } else if (decision === 'revise') {
@@ -259,7 +441,28 @@ export function TicketDrawer({
         contact?.gmail || '',
         contact?.smsNumber || ''
       );
-      onNotify('success', `Email and SMS reminders resent to ${assigneeObj.name}.`);
+      const disp = await autoDispatchIfConfigured({
+        status: providerStatus,
+        request: {
+          ticketId: ticket.id,
+          ticketCode: ticket.code,
+          ticketTitle: ticket.title,
+          phaseLabel: ticket.phaseLabel,
+          instructions: ticket.instructions,
+          deadline: ticket.deadline,
+          recipientName: assigneeObj.name,
+          recipientEmail: contact?.gmail || '',
+          recipientPhone: contact?.smsNumber || '',
+          confirmToken: ticket.confirmToken,
+        },
+        actorUid: currentUid,
+        actorName,
+      });
+      if (disp) {
+        onNotify(disp.tone, disp.text);
+      } else {
+        onNotify('info', `Queued reminders in Reminders & Inbox for ${assigneeObj.name}.`);
+      }
       await loadActivity();
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Failed to resend reminders.');
@@ -287,9 +490,9 @@ export function TicketDrawer({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <aside className="animate-drawer-in w-full max-w-xl bg-white border-l border-slate-200 h-full flex flex-col shadow-xl">
+      <aside className="animate-drawer-in w-full max-w-xl bg-white border-l border-slate-200 h-[100dvh] flex flex-col shadow-xl">
         {/* Drawer header */}
-        <div className="px-6 py-4 border-b border-slate-200 flex items-start justify-between gap-4 shrink-0">
+        <div className="px-4 sm:px-6 py-4 border-b border-slate-200 flex items-start justify-between gap-4 shrink-0">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
               <span className="font-mono font-medium text-slate-700 tabular-nums">{ticket.code}</span>
@@ -317,7 +520,7 @@ export function TicketDrawer({
         </div>
 
         {/* Drawer body */}
-        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
+        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-6 pb-safe">
           {/* Quick stats row */}
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 pb-5 border-b border-slate-200 text-xs">
             <div>
@@ -353,16 +556,16 @@ export function TicketDrawer({
                   type="button"
                   disabled={busy || ticket.status !== 'not_started'}
                   onClick={() => void handleConfirmStart()}
-                  className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-medium rounded-lg border transition-colors bg-[#1D4ED8] text-white border-[#1D4ED8] hover:bg-[#1E40AF] disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200 disabled:cursor-not-allowed"
+                  className="inline-flex items-center justify-center gap-2 px-3.5 py-3 sm:py-2.5 min-h-[44px] text-xs font-medium rounded-lg border transition-colors bg-[#1D4ED8] text-white border-[#1D4ED8] hover:bg-[#1E40AF] disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200 disabled:cursor-not-allowed"
                 >
                   <Play className="w-3.5 h-3.5 shrink-0" />
                   Confirm Received &amp; Start
                 </button>
                 <button
                   type="button"
-                  disabled={busy || (ticket.status !== 'working' && !isManager)}
+                  disabled={busy || (ticket.status !== 'working' && ticket.status !== 'not_started')}
                   onClick={() => setShowSubmitModal(true)}
-                  className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-medium rounded-lg border transition-colors bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700 disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200 disabled:cursor-not-allowed"
+                  className="inline-flex items-center justify-center gap-2 px-3.5 py-3 sm:py-2.5 min-h-[44px] text-xs font-medium rounded-lg border transition-colors bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700 disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200 disabled:cursor-not-allowed"
                 >
                   <Send className="w-3.5 h-3.5 shrink-0" />
                   Confirm Done &amp; Review
@@ -441,7 +644,7 @@ export function TicketDrawer({
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Assignee</label>
                   <select
@@ -469,7 +672,7 @@ export function TicketDrawer({
                   </select>
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Priority</label>
                   <select
@@ -617,11 +820,201 @@ export function TicketDrawer({
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-60"
                 >
                   <Send className="w-3.5 h-3.5" />
-                  Queue in Inbox
+                  {providerStatus.sendgridConfigured || providerStatus.twilioConfigured
+                    ? 'Send Live Reminder'
+                    : 'Queue in Inbox'}
                 </button>
               </div>
             </section>
           ) : null}
+
+          {/* Interactive Subtasks Checklist */}
+          <section className="pt-5 border-t border-slate-200 space-y-3">
+            {(() => {
+              const doneCount = subtasks.filter((s) => s.done).length;
+              const pct = subtasks.length > 0 ? Math.round((doneCount / subtasks.length) * 100) : 0;
+              return (
+                <>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-medium text-slate-700">
+                      <CheckSquare className="w-3.5 h-3.5 text-slate-400" />
+                      <span>Subtasks Checklist</span>
+                      {subtasks.length > 0 ? (
+                        <span className="font-mono text-slate-500 tabular-nums">
+                          {doneCount}/{subtasks.length} ({pct}%)
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                  {subtasks.length > 0 ? (
+                    <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-600 rounded-full transition-all duration-300"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  ) : null}
+                </>
+              );
+            })()}
+
+            {loadingSubtasks ? (
+              <div className="text-xs text-slate-400">Loading checklist...</div>
+            ) : subtasks.length === 0 ? (
+              <div className="text-xs text-slate-500">
+                {isManager
+                  ? 'Break this ticket into concrete checklist steps below.'
+                  : 'No checklist subtasks added for this ticket.'}
+              </div>
+            ) : (
+              <ul className="space-y-1.5">
+                {subtasks.map((sub) => (
+                  <li
+                    key={sub.id}
+                    className="flex items-start justify-between gap-2 px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"
+                  >
+                    <label className="flex items-start gap-2.5 min-w-0 flex-1 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={sub.done}
+                        disabled={!canConfirm || busySubtaskId === sub.id}
+                        onChange={() => void handleToggleSubtask(sub)}
+                        className="mt-0.5 rounded border-slate-300"
+                      />
+                      <span className="min-w-0">
+                        <span
+                          className={`block leading-snug ${
+                            sub.done ? 'line-through text-slate-400' : 'text-slate-800'
+                          }`}
+                        >
+                          {sub.title}
+                        </span>
+                        {sub.done && sub.doneByName ? (
+                          <span className="block text-[11px] text-slate-400 mt-0.5">
+                            Done by {sub.doneByName}
+                          </span>
+                        ) : null}
+                      </span>
+                    </label>
+                    {isManager ? (
+                      <button
+                        type="button"
+                        disabled={busySubtaskId === sub.id}
+                        onClick={() => void handleDeleteSubtask(sub)}
+                        title="Remove subtask"
+                        className="text-slate-400 hover:text-red-600 p-0.5 shrink-0 disabled:opacity-40"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {isManager ? (
+              <form onSubmit={(e) => void handleAddSubtask(e)} className="flex items-center gap-2">
+                <input
+                  type="text"
+                  maxLength={MAX_LEN.SUBTASK_TITLE}
+                  value={newSubtaskTitle}
+                  onChange={(e) => setNewSubtaskTitle(e.target.value)}
+                  placeholder="Add a checklist item..."
+                  className="flex-1 min-w-0 px-3 py-2 text-xs border border-slate-300 rounded-lg focus:border-[#1D4ED8] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={addingSubtask || !newSubtaskTitle.trim()}
+                  className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add
+                </button>
+              </form>
+            ) : null}
+          </section>
+
+          {/* Inline Comments & Revision Notes */}
+          <section className="pt-5 border-t border-slate-200 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-xs font-medium text-slate-700">
+                <MessageSquare className="w-3.5 h-3.5 text-slate-400" />
+                <span>Comments &amp; Revision Notes</span>
+                {comments.length > 0 ? (
+                  <span className="font-mono text-slate-400 tabular-nums">({comments.length})</span>
+                ) : null}
+              </div>
+            </div>
+
+            {loadingComments ? (
+              <div className="text-xs text-slate-400">Loading comments...</div>
+            ) : comments.length === 0 ? (
+              <div className="text-xs text-slate-500">
+                No comments yet. Share questions, progress updates, or revision feedback here.
+              </div>
+            ) : (
+              <div className="space-y-2.5 max-h-60 overflow-y-auto pr-1">
+                {comments.map((c) => {
+                  const canDelete = isManager || c.authorUid === currentUid;
+                  return (
+                    <div
+                      key={c.id}
+                      className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-medium text-slate-900 truncate">{c.authorName}</span>
+                          <span className="text-slate-400">·</span>
+                          <span className="text-slate-500 capitalize">
+                            {c.authorRole === 'manager' ? 'Manager' : 'Staff'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono text-slate-400 tabular-nums">
+                            {c.createdAt?.toDate
+                              ? formatDateTime(c.createdAt.toDate().toISOString())
+                              : 'Just now'}
+                          </span>
+                          {canDelete ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteComment(c.id)}
+                              title="Delete comment"
+                              className="text-slate-400 hover:text-red-600"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                      <p className="mt-1.5 text-slate-700 whitespace-pre-wrap leading-relaxed">
+                        {c.body}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <form onSubmit={(e) => void handlePostComment(e)} className="flex items-start gap-2">
+              <textarea
+                rows={2}
+                maxLength={MAX_LEN.COMMENT}
+                value={commentText}
+                onChange={(e) => setCommentText(e.target.value)}
+                placeholder="Write a note, question, or revision update..."
+                className="flex-1 min-w-0 px-3 py-2 text-xs border border-slate-300 rounded-lg focus:border-[#1D4ED8] focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={postingComment || !commentText.trim()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-[#1D4ED8] rounded-lg hover:bg-[#1E40AF] disabled:opacity-50 shrink-0"
+              >
+                <Send className="w-3.5 h-3.5" />
+                {postingComment ? 'Posting...' : 'Post'}
+              </button>
+            </form>
+          </section>
 
           {/* Append-only Activity Log */}
           <section className="pt-5 border-t border-slate-200">
@@ -679,7 +1072,7 @@ export function TicketDrawer({
 
         {/* Drawer footer */}
         {isManager ? (
-          <div className="px-6 py-3 border-t border-slate-200 bg-slate-50/70 flex items-center justify-between shrink-0">
+          <div className="px-4 sm:px-6 py-3 pb-safe border-t border-slate-200 bg-slate-50/70 flex items-center justify-between shrink-0">
             <button
               type="button"
               disabled={busy}

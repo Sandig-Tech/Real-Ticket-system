@@ -1,5 +1,6 @@
 import type {
   AnnouncementPriority,
+  Employee,
   PhaseStatus,
   ReminderDeliveryStatus,
   ReminderRules,
@@ -158,6 +159,89 @@ export function formatDuration(totalSeconds: number): string {
   const pad = (v: number) => String(v).padStart(2, '0');
   if (hrs > 0) return `${hrs}h ${pad(mins)}m ${pad(secs)}s`;
   return `${pad(mins)}m ${pad(secs)}s`;
+}
+
+export function formatShortDuration(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  if (s === 0) return '—';
+  if (s < 60) return '<1m';
+  const days = Math.floor(s / 86400);
+  const hrs = Math.floor((s % 86400) / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  if (days > 0) return hrs > 0 ? `${days}d ${hrs}h` : `${days}d`;
+  if (hrs > 0) return mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`;
+  return `${mins}m`;
+}
+
+export interface EmployeeWorkloadMetrics {
+  employee: Employee;
+  active: number;
+  notStarted: number;
+  working: number;
+  review: number;
+  completed: number;
+  overdue: number;
+  avgTurnaroundSeconds: number;
+  totalTrackedSeconds: number;
+}
+
+export function computeEmployeeMetrics(
+  employees: Employee[],
+  tickets: Ticket[],
+  nowMs: number
+): EmployeeWorkloadMetrics[] {
+  return employees.map((employee) => {
+    const owned = tickets.filter((t) => t.assigneeId === employee.id);
+    let notStarted = 0;
+    let working = 0;
+    let review = 0;
+    let completed = 0;
+    let overdue = 0;
+    let totalTrackedSeconds = 0;
+    const turnarounds: number[] = [];
+
+    for (const t of owned) {
+      if (t.status === 'not_started') notStarted += 1;
+      else if (t.status === 'working') working += 1;
+      else if (t.status === 'review') review += 1;
+      else if (t.status === 'completed') completed += 1;
+
+      if (isOverdue(t.deadline, t.status)) overdue += 1;
+      totalTrackedSeconds += computeLiveElapsedSeconds(
+        t.elapsedSeconds,
+        t.trackingStartedAt,
+        t.status,
+        nowMs
+      );
+
+      if (t.status === 'completed' && t.completedAt) {
+        const endMs = new Date(t.completedAt).getTime();
+        const startMs = t.receivedConfirmedAt
+          ? new Date(t.receivedConfirmedAt).getTime()
+          : t.createdAt?.toMillis?.() ?? NaN;
+        if (!Number.isNaN(endMs) && !Number.isNaN(startMs) && endMs >= startMs) {
+          turnarounds.push(Math.floor((endMs - startMs) / 1000));
+        }
+      }
+    }
+
+    const avgTurnaroundSeconds =
+      turnarounds.length > 0
+        ? Math.round(turnarounds.reduce((acc, v) => acc + v, 0) / turnarounds.length)
+        : 0;
+
+    return {
+      employee,
+      active: notStarted + working,
+      notStarted,
+      working,
+      review,
+      completed,
+      overdue,
+      avgTurnaroundSeconds,
+      totalTrackedSeconds,
+    };
+  });
 }
 
 function csvCell(raw: string | number | undefined | null): string {
@@ -325,7 +409,33 @@ export const RESOURCE_CATEGORY_LABEL: Record<ResourceCategory, string> = {
   policy: 'Policy',
 };
 
-export function buildConfirmUrl(token: string): string {
-  const origin = typeof window !== 'undefined' ? window.location.origin : '';
-  return `${origin}/?confirm=${encodeURIComponent(token)}`;
+export function resolvePublicAppOrigin(rawOrigin?: string): string {
+  const configured =
+    typeof import.meta !== 'undefined' &&
+    typeof import.meta.env?.VITE_PUBLIC_APP_URL === 'string'
+      ? import.meta.env.VITE_PUBLIC_APP_URL.trim()
+      : '';
+  const candidate = (
+    rawOrigin ||
+    configured ||
+    (typeof window !== 'undefined' ? window.location.origin : '')
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  if (!candidate) return '';
+  try {
+    const u = new URL(candidate);
+    if (u.hostname.startsWith('ais-dev-')) {
+      u.hostname = 'ais-pre-' + u.hostname.slice('ais-dev-'.length);
+    }
+    return u.origin;
+  } catch {
+    return candidate;
+  }
+}
+
+export function buildConfirmUrl(token: string, action?: 'start' | 'done'): string {
+  const origin = resolvePublicAppOrigin();
+  const base = `${origin}/?confirm=${encodeURIComponent(token.trim())}`;
+  return action ? `${base}&action=${action}` : base;
 }

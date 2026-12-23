@@ -35,6 +35,7 @@ import {
   loadReminderRules,
   loadSampleWorkspace,
 } from './lib/dataService';
+import { fetchProviderStatus, type ProviderStatus } from './lib/dispatchService';
 import { computeTicketNudgeReason } from './lib/format';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { SignInScreen } from './components/SignInScreen';
@@ -96,8 +97,66 @@ function WorkspaceApp() {
   } = useAuth();
   const [confirmToken, setConfirmToken] = useState<string>(() => {
     if (typeof window === 'undefined') return '';
-    return new URLSearchParams(window.location.search).get('confirm') || '';
+    const fromUrl = new URLSearchParams(window.location.search).get('confirm')?.trim() || '';
+    if (fromUrl) {
+      try {
+        window.sessionStorage.setItem('taskflow_pending_confirm', fromUrl);
+      } catch {
+        // ignore storage errors
+      }
+      return fromUrl;
+    }
+    try {
+      return window.sessionStorage.getItem('taskflow_pending_confirm')?.trim() || '';
+    } catch {
+      return '';
+    }
   });
+  const [confirmAction, setConfirmAction] = useState<'start' | 'done' | ''>(() => {
+    if (typeof window === 'undefined') return '';
+    const raw = new URLSearchParams(window.location.search).get('action');
+    if (raw === 'start' || raw === 'done') {
+      try {
+        window.sessionStorage.setItem('taskflow_pending_action', raw);
+      } catch {
+        // ignore storage errors
+      }
+      return raw;
+    }
+    try {
+      const saved = window.sessionStorage.getItem('taskflow_pending_action');
+      return saved === 'start' || saved === 'done' ? saved : '';
+    } catch {
+      return '';
+    }
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncFromUrl = () => {
+      const params = new URLSearchParams(window.location.search);
+      const urlToken = params.get('confirm')?.trim() || '';
+      const urlAction = params.get('action');
+      if (urlToken) {
+        setConfirmToken(urlToken);
+        try {
+          window.sessionStorage.setItem('taskflow_pending_confirm', urlToken);
+        } catch {
+          // ignore
+        }
+      }
+      if (urlAction === 'start' || urlAction === 'done') {
+        setConfirmAction(urlAction);
+        try {
+          window.sessionStorage.setItem('taskflow_pending_action', urlAction);
+        } catch {
+          // ignore
+        }
+      }
+    };
+    window.addEventListener('popstate', syncFromUrl);
+    return () => window.removeEventListener('popstate', syncFromUrl);
+  }, []);
 
   const [activeTab, setActiveTab] = useState<AppTab>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -117,6 +176,12 @@ function WorkspaceApp() {
   const [resources, setResources] = useState<ResourceItem[]>([]);
   const [goalTemplates, setGoalTemplates] = useState<GoalTemplate[]>([]);
   const [reminderRules, setReminderRules] = useState<ReminderRules>(DEFAULT_REMINDER_RULES);
+  const [providerStatus, setProviderStatus] = useState<ProviderStatus>({
+    sendgridConfigured: false,
+    sendgridFromMasked: '',
+    twilioConfigured: false,
+    twilioFromMasked: '',
+  });
   const [loadingRef, setLoadingRef] = useState(true);
 
   // Sample seed state (explicit button only)
@@ -225,6 +290,12 @@ function WorkspaceApp() {
     }
   }, [uid, profile]);
 
+  const refreshProviderStatus = useCallback(async () => {
+    if (!uid || !profile || !isManager) return;
+    const status = await fetchProviderStatus();
+    setProviderStatus(status);
+  }, [uid, profile, isManager]);
+
   useEffect(() => {
     if (!profileReady) return;
     setLoadingRef(true);
@@ -234,6 +305,7 @@ function WorkspaceApp() {
       refreshResources(),
       refreshTemplates(),
       refreshReminderRules(),
+      isManager ? refreshProviderStatus() : Promise.resolve(),
       isManager ? checkAlreadySeeded().then(setAlreadySeeded) : Promise.resolve(),
     ]).finally(() => setLoadingRef(false));
   }, [
@@ -244,6 +316,7 @@ function WorkspaceApp() {
     refreshResources,
     refreshTemplates,
     refreshReminderRules,
+    refreshProviderStatus,
   ]);
 
   const staffEmployeeId = profile?.employeeId ?? '';
@@ -421,10 +494,18 @@ function WorkspaceApp() {
       <>
         <ConfirmLinkView
           token={confirmToken}
+          initialAction={confirmAction}
           employees={employees}
           employeeContacts={employeeContacts}
           onBackToWorkspace={() => {
             setConfirmToken('');
+            setConfirmAction('');
+            try {
+              window.sessionStorage.removeItem('taskflow_pending_confirm');
+              window.sessionStorage.removeItem('taskflow_pending_action');
+            } catch {
+              // ignore storage errors
+            }
             window.history.replaceState({}, '', window.location.pathname);
           }}
           onNotify={notify}
@@ -589,7 +670,7 @@ function WorkspaceApp() {
       {/* Main content area */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Clean single-row top header bar */}
-        <header className="sticky top-0 z-30 h-16 bg-white/95 backdrop-blur-sm border-b border-slate-200 px-6 lg:px-8 flex items-center justify-between gap-8 shrink-0">
+        <header className="sticky top-0 z-30 h-14 sm:h-16 bg-white/95 backdrop-blur-sm border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3 lg:gap-8 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -608,7 +689,7 @@ function WorkspaceApp() {
         </header>
 
         {/* Active view */}
-        <main className="flex-1 px-6 lg:px-8 py-6 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-4 sm:py-6 pb-24 lg:pb-8 max-w-[1440px] w-full mx-auto">
           {autoLinkedEmployeeName ? (
             <div className="mb-5 bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-3 flex items-center justify-between gap-4">
               <div className="text-xs text-emerald-900">
@@ -631,6 +712,7 @@ function WorkspaceApp() {
               tickets={tickets}
               reminders={reminders}
               goals={goals}
+              employees={employees}
               departments={departments}
               announcements={announcements}
               nowMs={nowMs}
@@ -652,12 +734,15 @@ function WorkspaceApp() {
           {activeTab === 'tickets' ? (
             <TicketsView
               tickets={tickets}
+              reminders={reminders}
               employees={employees}
               employeeContacts={employeeContacts}
               departments={departments}
               currentUid={uid}
+              currentEmployeeId={profile.employeeId}
               actorName={profile.displayName}
               isManager={isManager}
+              providerStatus={providerStatus}
               nowMs={nowMs}
               loading={loadingLive}
               showNewModal={showNewTicketModal}
@@ -679,6 +764,7 @@ function WorkspaceApp() {
               currentUid={uid}
               actorName={profile.displayName}
               isManager={isManager}
+              providerStatus={providerStatus}
               loading={loadingLive}
               showNewModal={showNewGoalModal}
               onSetShowNewModal={setShowNewGoalModal}
@@ -696,6 +782,8 @@ function WorkspaceApp() {
               employeeContacts={employeeContacts}
               reminderRules={reminderRules}
               onUpdateReminderRules={setReminderRules}
+              providerStatus={providerStatus}
+              onRefreshProviderStatus={refreshProviderStatus}
               currentUid={uid}
               actorName={profile.displayName}
               isManager={isManager}
@@ -711,6 +799,8 @@ function WorkspaceApp() {
               employees={employees}
               employeeContacts={employeeContacts}
               departments={departments}
+              tickets={tickets}
+              nowMs={nowMs}
               currentUid={uid}
               isManager={isManager}
               loading={loadingRef}
@@ -725,7 +815,11 @@ function WorkspaceApp() {
             <AnnouncementsView
               announcements={announcements}
               departments={departments}
+              employees={employees}
+              employeeContacts={employeeContacts}
+              providerStatus={providerStatus}
               currentUid={uid}
+              currentEmployeeId={profile.employeeId}
               authorName={profile.displayName}
               isManager={isManager}
               loading={loadingRef}
@@ -764,11 +858,65 @@ function WorkspaceApp() {
           actorName={profile.displayName}
           currentEmployeeId={profile.employeeId}
           isManager={isManager}
+          providerStatus={providerStatus}
           nowMs={nowMs}
           onClose={() => setSelectedTicketId(null)}
           onNotify={notify}
         />
       ) : null}
+
+      {/* Sticky mobile bottom navigation */}
+      <nav
+        aria-label="Mobile navigation"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-sm border-t border-slate-200 px-2 pt-1.5 pb-safe"
+      >
+        <div className="grid grid-cols-5 gap-1">
+          {[
+            { key: 'dashboard' as const, label: 'Dashboard', icon: LayoutDashboard },
+            { key: 'tickets' as const, label: 'Tickets', icon: TicketIcon },
+            { key: 'goals' as const, label: 'Goals', icon: Target },
+            { key: 'reminders' as const, label: 'Inbox', icon: Bell },
+          ].map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => {
+                  setActiveTab(item.key);
+                  setMobileMenuOpen(false);
+                }}
+                className={`relative flex flex-col items-center justify-center gap-0.5 py-1.5 min-h-[44px] rounded-lg transition-colors ${
+                  active ? 'text-[#1D4ED8] bg-blue-50/80' : 'text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                <span className="relative">
+                  <Icon className="w-4.5 h-4.5" />
+                  {item.key === 'reminders' && pendingReminderCount > 0 ? (
+                    <span className="absolute -top-1 -right-1.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[#1D4ED8] text-white text-[9px] font-mono font-semibold flex items-center justify-center tabular-nums">
+                      {pendingReminderCount > 9 ? '9+' : pendingReminderCount}
+                    </span>
+                  ) : null}
+                </span>
+                <span className="text-[10px] font-medium leading-none">{item.label}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(true)}
+            className={`flex flex-col items-center justify-center gap-0.5 py-1.5 min-h-[44px] rounded-lg transition-colors ${
+              activeTab === 'team' || activeTab === 'announcements' || activeTab === 'resources'
+                ? 'text-[#1D4ED8] bg-blue-50/80'
+                : 'text-slate-500 hover:text-slate-900'
+            }`}
+          >
+            <Menu className="w-4.5 h-4.5" />
+            <span className="text-[10px] font-medium leading-none">More</span>
+          </button>
+        </div>
+      </nav>
 
       <ToastHost
         toasts={toasts}

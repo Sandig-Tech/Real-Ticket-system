@@ -26,6 +26,8 @@
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    overflow-x: hidden;
+    -webkit-tap-highlight-color: transparent;
   }
 
   h1, h2, h3, h4 {
@@ -37,6 +39,7 @@
   a[href],
   select:not(:disabled) {
     cursor: pointer;
+    touch-action: manipulation;
   }
 
   /* Smooth focus accessibility */
@@ -48,6 +51,10 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
 }
 
 @keyframes slideInRight {

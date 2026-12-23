@@ -115,6 +115,8 @@
         "reviewNote": { "type": "string", "maxLength": 1000 },
         "proofUrl": { "type": "string", "maxLength": 500, "pattern": "^$|^https?://.+" },
         "completionNote": { "type": "string", "maxLength": 1000 },
+        "subtaskTotal": { "type": "number" },
+        "subtaskDone": { "type": "number" },
         "createdBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -145,6 +147,39 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["orgId", "ticketId", "action", "actorName", "actorUid", "detail", "createdAt"]
+    },
+    "TicketComment": {
+      "title": "TicketComment",
+      "description": "Inline discussion comment or revision question on a ticket.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["main"] },
+        "ticketId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "authorRole": { "type": "string", "enum": ["manager", "staff"] },
+        "body": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "ticketId", "authorUid", "authorName", "authorRole", "body", "createdAt"]
+    },
+    "TicketSubtask": {
+      "title": "TicketSubtask",
+      "description": "Checklist subtask item belonging to a ticket.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["main"] },
+        "ticketId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "done": { "type": "boolean" },
+        "order": { "type": "number" },
+        "doneByName": { "type": "string", "maxLength": 100 },
+        "doneAt": { "type": "string", "maxLength": 40 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "ticketId", "title", "done", "order", "doneByName", "doneAt", "createdBy", "createdAt", "updatedAt"]
     },
     "Reminder": {
       "title": "Reminder",
@@ -276,12 +311,29 @@
         "departmentId": { "type": "string", "maxLength": 128 },
         "priority": { "type": "string", "enum": ["normal", "important", "urgent"] },
         "pinned": { "type": "boolean" },
+        "requireAck": { "type": "boolean" },
+        "broadcastedAt": { "type": "string", "maxLength": 40 },
+        "broadcastSummary": { "type": "string", "maxLength": 200 },
         "authorName": { "type": "string", "maxLength": 100 },
         "createdBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["orgId", "title", "body", "departmentId", "priority", "pinned", "authorName", "createdBy", "createdAt", "updatedAt"]
+    },
+    "AnnouncementAck": {
+      "title": "AnnouncementAck",
+      "description": "Immutable read-receipt acknowledgment from a workspace member on an announcement.",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "enum": ["main"] },
+        "announcementId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "employeeId": { "type": "string", "maxLength": 128 },
+        "acknowledgedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orgId", "announcementId", "uid", "displayName", "employeeId", "acknowledgedAt"]
     },
     "Resource": {
       "title": "Resource",
@@ -333,12 +385,15 @@
     "/employees/{empId}/private/contact": { "schema": { "$ref": "#/entities/EmployeePrivateContact" }, "description": "Isolated employee Gmail and SMS number." },
     "/tickets/{ticketId}": { "schema": { "$ref": "#/entities/Ticket" }, "description": "Company work tickets." },
     "/tickets/{ticketId}/activity/{eventId}": { "schema": { "$ref": "#/entities/TicketActivity" }, "description": "Append-only ticket activity log." },
+    "/tickets/{ticketId}/comments/{commentId}": { "schema": { "$ref": "#/entities/TicketComment" }, "description": "Inline ticket comments and revision notes." },
+    "/tickets/{ticketId}/subtasks/{subtaskId}": { "schema": { "$ref": "#/entities/TicketSubtask" }, "description": "Interactive subtask checklist items for a ticket." },
     "/reminders/{reminderId}": { "schema": { "$ref": "#/entities/Reminder" }, "description": "Email and SMS reminders with recipient PII." },
     "/confirmTokens/{token}": { "schema": { "$ref": "#/entities/ConfirmToken" }, "description": "Token lookup for confirmation URLs." },
     "/goals/{goalId}": { "schema": { "$ref": "#/entities/Goal" }, "description": "Main company goals/objectives." },
     "/goals/{goalId}/phases/{phaseId}": { "schema": { "$ref": "#/entities/GoalPhase" }, "description": "Phased sub-goals (1.1..1.5)." },
     "/goalTemplates/{templateId}": { "schema": { "$ref": "#/entities/GoalTemplate" }, "description": "Reusable phased goal templates." },
     "/announcements/{announcementId}": { "schema": { "$ref": "#/entities/Announcement" }, "description": "Company announcements." },
+    "/announcements/{announcementId}/acks/{uid}": { "schema": { "$ref": "#/entities/AnnouncementAck" }, "description": "Read-receipt acknowledgments for an announcement." },
     "/resources/{resourceId}": { "schema": { "$ref": "#/entities/Resource" }, "description": "Shared company resources." },
     "/meta/{docId}": { "schema": { "$ref": "#/entities/MetaSeed" }, "description": "Seed sentinel and workspace reminderRules config." }
   }

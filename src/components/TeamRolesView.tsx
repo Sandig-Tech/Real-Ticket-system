@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { Modal } from './Modal';
 import {
@@ -9,12 +9,26 @@ import {
   saveEmployee,
   updateUserRole,
 } from '../lib/dataService';
-import type { Department, Employee, PrivateContact, UserProfile, UserRole } from '../types';
+import {
+  computeEmployeeMetrics,
+  formatShortDuration,
+  type EmployeeWorkloadMetrics,
+} from '../lib/format';
+import type {
+  Department,
+  Employee,
+  PrivateContact,
+  Ticket,
+  UserProfile,
+  UserRole,
+} from '../types';
 
 interface TeamRolesViewProps {
   employees: Employee[];
   employeeContacts: Record<string, PrivateContact>;
   departments: Department[];
+  tickets: Ticket[];
+  nowMs: number;
   currentUid: string;
   isManager: boolean;
   loading: boolean;
@@ -28,6 +42,8 @@ export function TeamRolesView({
   employees,
   employeeContacts,
   departments,
+  tickets,
+  nowMs,
   currentUid,
   isManager,
   loading,
@@ -61,6 +77,15 @@ export function TeamRolesView({
   const [savingDept, setSavingDept] = useState(false);
 
   const deptMap = new Map(departments.map((d) => [d.id, d.name]));
+
+  const metricsByEmpId = useMemo(() => {
+    const map = new Map<string, EmployeeWorkloadMetrics>();
+    if (!isManager) return map;
+    for (const m of computeEmployeeMetrics(employees, tickets, nowMs)) {
+      map.set(m.employee.id, m);
+    }
+    return map;
+  }, [isManager, employees, tickets, nowMs]);
 
   useEffect(() => {
     if (!isManager) return;
@@ -276,13 +301,22 @@ export function TeamRolesView({
                     <th className="py-2.5 px-4 whitespace-nowrap">Role &amp; Team</th>
                     <th className="py-2.5 px-4 whitespace-nowrap">Gmail</th>
                     <th className="py-2.5 px-4 whitespace-nowrap">SMS Number</th>
-                    {isManager ? <th className="py-2.5 px-6 text-right whitespace-nowrap">Actions</th> : null}
+                    {isManager ? (
+                      <>
+                        <th className="py-2.5 px-3 text-right whitespace-nowrap">Open</th>
+                        <th className="py-2.5 px-3 text-right whitespace-nowrap">Overdue</th>
+                        <th className="py-2.5 px-3 text-right whitespace-nowrap">Done</th>
+                        <th className="py-2.5 px-3 text-right whitespace-nowrap">Avg Turnaround</th>
+                        <th className="py-2.5 px-6 text-right whitespace-nowrap">Actions</th>
+                      </>
+                    ) : null}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
                   {employees.map((emp) => {
                     const contact = employeeContacts[emp.id];
                     const deptName = deptMap.get(emp.departmentId) || 'Unassigned';
+                    const metrics = metricsByEmpId.get(emp.id);
                     return (
                       <tr key={emp.id} className="hover:bg-slate-50/70 transition-colors">
                         <td className="py-3 px-6">
@@ -300,7 +334,26 @@ export function TeamRolesView({
                           {contact?.smsNumber || (isManager ? '—' : 'Private')}
                         </td>
                         {isManager ? (
-                          <td className="py-3 px-6 text-right whitespace-nowrap">
+                          <>
+                            <td className="py-3 px-3 text-right font-mono text-xs tabular-nums text-slate-800 whitespace-nowrap">
+                              {metrics ? metrics.active + metrics.review : 0}
+                            </td>
+                            <td
+                              className={`py-3 px-3 text-right font-mono text-xs tabular-nums whitespace-nowrap ${
+                                metrics && metrics.overdue > 0
+                                  ? 'text-red-700 font-semibold'
+                                  : 'text-slate-400'
+                              }`}
+                            >
+                              {metrics?.overdue ?? 0}
+                            </td>
+                            <td className="py-3 px-3 text-right font-mono text-xs tabular-nums text-emerald-700 whitespace-nowrap">
+                              {metrics?.completed ?? 0}
+                            </td>
+                            <td className="py-3 px-3 text-right font-mono text-xs tabular-nums text-slate-700 whitespace-nowrap">
+                              {metrics ? formatShortDuration(metrics.avgTurnaroundSeconds) : '—'}
+                            </td>
+                            <td className="py-3 px-6 text-right whitespace-nowrap">
                             <div className="inline-flex items-center gap-1">
                               <button
                                 type="button"
@@ -320,6 +373,7 @@ export function TeamRolesView({
                               </button>
                             </div>
                           </td>
+                          </>
                         ) : null}
                       </tr>
                     );

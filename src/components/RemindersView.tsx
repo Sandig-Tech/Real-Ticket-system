@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { BellRing, Copy, ExternalLink, Mail, MessageSquare, Play, Save, Send } from 'lucide-react';
+import { BellRing, ChevronDown, ChevronUp, Copy, ExternalLink, Mail, MessageSquare, Play, RefreshCw, Save, Send, Settings2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { SubmitWorkModal } from './SubmitWorkModal';
 import { SendEmailModal } from './SendEmailModal';
@@ -9,6 +9,13 @@ import {
   resendTicketReminders,
   saveReminderRules,
 } from '../lib/dataService';
+import {
+  autoDispatchIfConfigured,
+  dispatchLiveReminder,
+  sendTestDispatch,
+  summarizeDispatchResult,
+  type ProviderStatus,
+} from '../lib/dispatchService';
 import { buildSmsHref, type EmailDraftPayload } from '../lib/gmailService';
 import {
   buildConfirmUrl,
@@ -27,6 +34,8 @@ interface RemindersViewProps {
   employeeContacts: Record<string, PrivateContact>;
   reminderRules: ReminderRules;
   onUpdateReminderRules: (rules: ReminderRules) => void;
+  providerStatus: ProviderStatus;
+  onRefreshProviderStatus: () => Promise<void>;
   currentUid: string;
   actorName: string;
   isManager: boolean;
@@ -43,6 +52,8 @@ export function RemindersView({
   employeeContacts,
   reminderRules,
   onUpdateReminderRules,
+  providerStatus,
+  onRefreshProviderStatus,
   currentUid,
   actorName,
   isManager,
@@ -64,6 +75,17 @@ export function RemindersView({
   const [unconfirmedHours, setUnconfirmedHours] = useState(reminderRules.unconfirmedAfterHours);
   const [dueSoonHours, setDueSoonHours] = useState(reminderRules.dueSoonBeforeHours);
   const [savingRules, setSavingRules] = useState(false);
+
+  // Setup guide & test sender state
+  const [showSetupGuide, setShowSetupGuide] = useState(false);
+  const [testEmail, setTestEmail] = useState('');
+  const [testPhone, setTestPhone] = useState('');
+  const [sendingTest, setSendingTest] = useState<'email' | 'sms' | null>(null);
+  const [testResult, setTestResult] = useState<{
+    channel: 'email' | 'sms';
+    tone: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   const filtered = useMemo(() => {
     return reminders.filter((r) => channelFilter === 'all' || r.channel === channelFilter);
@@ -122,7 +144,20 @@ export function RemindersView({
       });
       setSubmitTarget(null);
       if (res.advancedToLabel) {
-        onNotify('success', `Submitted ${ticket.code} for review & auto-assigned Phase ${res.advancedToLabel}.`);
+        let suffix = '';
+        if (res.launchedDispatch) {
+          const disp = await autoDispatchIfConfigured({
+            status: providerStatus,
+            request: res.launchedDispatch,
+            actorUid: currentUid,
+            actorName,
+          });
+          if (disp) suffix = ` ${disp.text}`;
+        }
+        onNotify(
+          'success',
+          `Submitted ${ticket.code} for review & auto-assigned Phase ${res.advancedToLabel}.${suffix}`
+        );
       } else if (res.goalCompleted) {
         onNotify('success', `Submitted ${ticket.code}. All phases of the goal are complete.`);
       } else {
@@ -170,8 +205,31 @@ export function RemindersView({
         contact?.smsNumber || '',
         { isNudge: true, nudgeReason: reasonLabel }
       );
-      onNotify('info', `Follow-up queued for ${emp.name}. Confirm below to send via Gmail.`);
-      if (contact?.gmail) {
+      const disp = await autoDispatchIfConfigured({
+        status: providerStatus,
+        request: {
+          ticketId: ticket.id,
+          ticketCode: ticket.code,
+          ticketTitle: ticket.title,
+          phaseLabel: ticket.phaseLabel,
+          instructions: ticket.instructions,
+          deadline: ticket.deadline,
+          recipientName: emp.name,
+          recipientEmail: contact?.gmail || '',
+          recipientPhone: contact?.smsNumber || '',
+          confirmToken: ticket.confirmToken,
+          isNudge: true,
+          nudgeReason: reasonLabel,
+        },
+        actorUid: currentUid,
+        actorName,
+      });
+      if (disp) {
+        onNotify(disp.tone, disp.text);
+      } else {
+        onNotify('info', `Follow-up queued for ${emp.name}. Confirm below to send via Gmail.`);
+      }
+      if (!providerStatus.sendgridConfigured && contact?.gmail) {
         setEmailDraft({
           ticketId: ticket.id,
           ticketCode: ticket.code,
@@ -201,6 +259,7 @@ export function RemindersView({
     }
     setBusyId('nudge_all');
     try {
+      let liveSent = 0;
       await Promise.all(
         eligible.map(async ({ ticket, reason }) => {
           const emp = employees.find((e) => e.id === ticket.assigneeId)!;
@@ -214,9 +273,34 @@ export function RemindersView({
             contact?.smsNumber || '',
             { isNudge: true, nudgeReason: reason.label }
           );
+          const disp = await autoDispatchIfConfigured({
+            status: providerStatus,
+            request: {
+              ticketId: ticket.id,
+              ticketCode: ticket.code,
+              ticketTitle: ticket.title,
+              phaseLabel: ticket.phaseLabel,
+              instructions: ticket.instructions,
+              deadline: ticket.deadline,
+              recipientName: emp.name,
+              recipientEmail: contact?.gmail || '',
+              recipientPhone: contact?.smsNumber || '',
+              confirmToken: ticket.confirmToken,
+              isNudge: true,
+              nudgeReason: reason.label,
+            },
+            actorUid: currentUid,
+            actorName,
+          });
+          if (disp?.dispatched) liveSent += 1;
         })
       );
-      onNotify('success', `Sent ${eligible.length} follow-up nudge${eligible.length === 1 ? '' : 's'} via Email & SMS.`);
+      onNotify(
+        'success',
+        liveSent > 0
+          ? `Dispatched ${liveSent} live follow-up nudge${liveSent === 1 ? '' : 's'} and updated the inbox.`
+          : `Queued ${eligible.length} follow-up nudge${eligible.length === 1 ? '' : 's'} in Reminders & Inbox.`
+      );
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Unable to send batch nudges.');
     } finally {
@@ -240,6 +324,178 @@ export function RemindersView({
 
   return (
     <div className="space-y-5">
+      {/* Live provider readiness strip + collapsible Setup Guide & Test Sender (managers only) */}
+      {isManager ? (
+        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs">
+              <div className="flex items-center gap-2">
+                <Mail className="w-3.5 h-3.5 text-slate-500" />
+                <span className="font-medium text-slate-800">SendGrid Email:</span>
+                <span className={providerStatus.sendgridConfigured ? 'text-emerald-700 font-medium' : 'text-slate-500'}>
+                  {providerStatus.sendgridConfigured
+                    ? `Connected (${providerStatus.sendgridFromMasked})`
+                    : 'Not configured'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <MessageSquare className="w-3.5 h-3.5 text-slate-500" />
+                <span className="font-medium text-slate-800">Twilio SMS:</span>
+                <span className={providerStatus.twilioConfigured ? 'text-emerald-700 font-medium' : 'text-slate-500'}>
+                  {providerStatus.twilioConfigured
+                    ? `Connected (${providerStatus.twilioFromMasked})`
+                    : 'Not configured'}
+                </span>
+              </div>
+            </div>
+            <div className="flex items-center gap-4 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowSetupGuide((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#1D4ED8] hover:text-[#1E40AF] whitespace-nowrap"
+              >
+                <Settings2 className="w-3.5 h-3.5" />
+                Setup Guide &amp; Test Send
+                {showSetupGuide ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => void onRefreshProviderStatus()}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 whitespace-nowrap"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Refresh
+              </button>
+            </div>
+          </div>
+
+          {showSetupGuide ? (
+            <div className="px-5 py-5 border-t border-slate-200 bg-slate-50/50 grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {/* SendGrid Email Setup + Test */}
+              <div className="space-y-3">
+                <div>
+                  <h3 className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+                    <Mail className="w-3.5 h-3.5 text-slate-500" />
+                    SendGrid Email Setup
+                  </h3>
+                  <ol className="mt-1.5 space-y-1 text-xs text-slate-600 list-decimal list-inside">
+                    <li>Open <span className="font-medium text-slate-800">Settings → Secrets</span> in the workspace.</li>
+                    <li>Add <code className="font-mono text-[11px] px-1 py-0.5 bg-white border border-slate-200 rounded">SENDGRID_API_KEY</code> and a verified <code className="font-mono text-[11px] px-1 py-0.5 bg-white border border-slate-200 rounded">SENDGRID_FROM_EMAIL</code>.</li>
+                    <li>Optional: add <code className="font-mono text-[11px] px-1 py-0.5 bg-white border border-slate-200 rounded">SENDGRID_FROM_NAME</code> and <code className="font-mono text-[11px] px-1 py-0.5 bg-white border border-slate-200 rounded">SENDGRID_REPLY_TO</code>.</li>
+                  </ol>
+                  <p className="mt-2 text-[11px] text-slate-500 leading-relaxed">
+                    <span className="font-medium text-slate-700">Inbox placement tip:</span> Click and open tracking are already disabled. For best delivery out of Spam, authenticate your own domain (SPF, DKIM, DMARC) in SendGrid instead of sending from a free <code className="font-mono">@gmail.com</code> address.
+                  </p>
+                </div>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!testEmail.trim()) return;
+                    setSendingTest('email');
+                    setTestResult(null);
+                    try {
+                      const res = await sendTestDispatch('email', testEmail.trim());
+                      if (res.status === 'sent') {
+                        setTestResult({ channel: 'email', tone: 'success', text: `Test email sent to ${testEmail.trim()}.` });
+                        onNotify('success', `Test email sent via SendGrid to ${testEmail.trim()}.`);
+                      } else {
+                        setTestResult({ channel: 'email', tone: 'error', text: res.message || 'SendGrid is not configured or rejected the test.' });
+                      }
+                    } catch (err) {
+                      setTestResult({ channel: 'email', tone: 'error', text: err instanceof Error ? err.message : 'Test email failed.' });
+                    } finally {
+                      setSendingTest(null);
+                    }
+                  }}
+                  className="flex items-center gap-2"
+                >
+                  <input
+                    type="email"
+                    required
+                    value={testEmail}
+                    onChange={(e) => setTestEmail(e.target.value)}
+                    placeholder="you@company.com"
+                    className="flex-1 min-w-0 px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:border-[#1D4ED8] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={sendingTest === 'email'}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-[#1D4ED8] rounded-lg hover:bg-[#1E40AF] disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    {sendingTest === 'email' ? 'Sending...' : 'Send Test Email'}
+                  </button>
+                </form>
+                {testResult?.channel === 'email' ? (
+                  <p className={`text-xs ${testResult.tone === 'success' ? 'text-emerald-700' : 'text-red-700'}`}>
+                    {testResult.text}
+                  </p>
+                ) : null}
+              </div>
+
+              {/* Twilio SMS Setup + Test */}
+              <div className="space-y-3">
+                <div>
+                  <h3 className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+                    <MessageSquare className="w-3.5 h-3.5 text-slate-500" />
+                    Twilio SMS Setup
+                  </h3>
+                  <ol className="mt-1.5 space-y-1 text-xs text-slate-600 list-decimal list-inside">
+                    <li>Open <span className="font-medium text-slate-800">Settings → Secrets</span> in the workspace.</li>
+                    <li>Add <code className="font-mono text-[11px] px-1 py-0.5 bg-white border border-slate-200 rounded">TWILIO_ACCOUNT_SID</code> and <code className="font-mono text-[11px] px-1 py-0.5 bg-white border border-slate-200 rounded">TWILIO_AUTH_TOKEN</code>.</li>
+                    <li>Add <code className="font-mono text-[11px] px-1 py-0.5 bg-white border border-slate-200 rounded">TWILIO_FROM_NUMBER</code> in E.164 format (e.g. +15551234567).</li>
+                  </ol>
+                </div>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!testPhone.trim()) return;
+                    setSendingTest('sms');
+                    setTestResult(null);
+                    try {
+                      const res = await sendTestDispatch('sms', testPhone.trim());
+                      if (res.status === 'sent') {
+                        setTestResult({ channel: 'sms', tone: 'success', text: `Test SMS sent to ${testPhone.trim()}.` });
+                        onNotify('success', `Test SMS sent via Twilio to ${testPhone.trim()}.`);
+                      } else {
+                        setTestResult({ channel: 'sms', tone: 'error', text: res.message || 'Twilio is not configured or rejected the test.' });
+                      }
+                    } catch (err) {
+                      setTestResult({ channel: 'sms', tone: 'error', text: err instanceof Error ? err.message : 'Test SMS failed.' });
+                    } finally {
+                      setSendingTest(null);
+                    }
+                  }}
+                  className="flex items-center gap-2"
+                >
+                  <input
+                    type="tel"
+                    required
+                    value={testPhone}
+                    onChange={(e) => setTestPhone(e.target.value)}
+                    placeholder="+15551234567"
+                    className="flex-1 min-w-0 px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:border-[#1D4ED8] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={sendingTest === 'sms'}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-[#1D4ED8] rounded-lg hover:bg-[#1E40AF] disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    {sendingTest === 'sms' ? 'Sending...' : 'Send Test SMS'}
+                  </button>
+                </form>
+                {testResult?.channel === 'sms' ? (
+                  <p className={`text-xs ${testResult.tone === 'success' ? 'text-emerald-700' : 'text-red-700'}`}>
+                    {testResult.text}
+                  </p>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
       {/* Sub-navigation + channel filter */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg w-fit overflow-x-auto max-w-full">
@@ -535,7 +791,46 @@ export function RemindersView({
                             : `${selectedReminder.ticketCode} — ${selectedReminder.ticketTitle}`}
                         </h3>
                       </div>
-                      <div className="flex items-center gap-2.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {isManager && selectedReminder.channel === 'email' && providerStatus.sendgridConfigured ? (
+                          <button
+                            type="button"
+                            disabled={busyId === `sg_${selectedReminder.id}`}
+                            onClick={async () => {
+                              setBusyId(`sg_${selectedReminder.id}`);
+                              try {
+                                const res = await dispatchLiveReminder({
+                                  request: {
+                                    ticketId: selectedReminder.ticketId,
+                                    ticketCode: selectedReminder.ticketCode,
+                                    ticketTitle: selectedReminder.ticketTitle,
+                                    phaseLabel: selectedReminder.phaseLabel,
+                                    instructions: selectedReminder.instructions,
+                                    deadline: selectedReminder.deadline,
+                                    recipientName: selectedReminder.recipientName,
+                                    recipientEmail: selectedReminder.recipientTarget,
+                                    confirmToken: selectedReminder.confirmToken,
+                                    channels: ['email'],
+                                    subject: selectedReminder.subject,
+                                    emailBody: selectedReminder.messageBody,
+                                  },
+                                  actorUid: currentUid,
+                                  actorName,
+                                });
+                                const summary = summarizeDispatchResult(res, selectedReminder.recipientName);
+                                onNotify(summary.tone, summary.text);
+                              } catch (err) {
+                                onNotify('error', err instanceof Error ? err.message : 'Unable to send via SendGrid.');
+                              } finally {
+                                setBusyId(null);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg whitespace-nowrap disabled:opacity-60"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            {busyId === `sg_${selectedReminder.id}` ? 'Sending...' : 'Send via SendGrid'}
+                          </button>
+                        ) : null}
                         {isManager && selectedReminder.channel === 'email' ? (
                           <button
                             type="button"
@@ -554,10 +849,51 @@ export function RemindersView({
                                 bodyText: selectedReminder.messageBody,
                               })
                             }
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg whitespace-nowrap"
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap ${
+                              providerStatus.sendgridConfigured
+                                ? 'text-slate-700 bg-white border border-slate-300 hover:bg-slate-50'
+                                : 'text-white bg-[#1D4ED8] hover:bg-[#1E40AF]'
+                            }`}
                           >
                             <Mail className="w-3.5 h-3.5" />
                             Send via Gmail
+                          </button>
+                        ) : null}
+                        {isManager && selectedReminder.channel === 'sms' && providerStatus.twilioConfigured ? (
+                          <button
+                            type="button"
+                            disabled={busyId === `tw_${selectedReminder.id}`}
+                            onClick={async () => {
+                              setBusyId(`tw_${selectedReminder.id}`);
+                              try {
+                                const res = await dispatchLiveReminder({
+                                  request: {
+                                    ticketId: selectedReminder.ticketId,
+                                    ticketCode: selectedReminder.ticketCode,
+                                    ticketTitle: selectedReminder.ticketTitle,
+                                    phaseLabel: selectedReminder.phaseLabel,
+                                    deadline: selectedReminder.deadline,
+                                    recipientName: selectedReminder.recipientName,
+                                    recipientPhone: selectedReminder.recipientTarget,
+                                    confirmToken: selectedReminder.confirmToken,
+                                    channels: ['sms'],
+                                    smsBody: selectedReminder.messageBody,
+                                  },
+                                  actorUid: currentUid,
+                                  actorName,
+                                });
+                                const summary = summarizeDispatchResult(res, selectedReminder.recipientName);
+                                onNotify(summary.tone, summary.text);
+                              } catch (err) {
+                                onNotify('error', err instanceof Error ? err.message : 'Unable to send via Twilio.');
+                              } finally {
+                                setBusyId(null);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg whitespace-nowrap disabled:opacity-60"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" />
+                            {busyId === `tw_${selectedReminder.id}` ? 'Sending...' : 'Send via Twilio'}
                           </button>
                         ) : null}
                         {isManager && selectedReminder.channel === 'sms' ? (

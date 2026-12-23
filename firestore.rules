@@ -165,7 +165,8 @@ service cloud.firestore {
           'deadline', 'goalId', 'phaseId', 'phaseLabel', 'confirmToken',
           'receivedConfirmedAt', 'trackingStartedAt', 'workSubmittedAt',
           'completedAt', 'elapsedSeconds', 'reviewNote', 'proofUrl',
-          'completionNote', 'createdBy', 'createdAt', 'updatedAt'
+          'completionNote', 'subtaskTotal', 'subtaskDone',
+          'createdBy', 'createdAt', 'updatedAt'
         ])
         && d.orgId == 'main'
         && isStr(d.code, 1, 32)
@@ -192,6 +193,8 @@ service cloud.firestore {
         && isStr(d.reviewNote, 0, 1000)
         && (!('proofUrl' in d) || isOptionalHttpUrl(d.proofUrl))
         && (!('completionNote' in d) || isStr(d.completionNote, 0, 1000))
+        && (!('subtaskTotal' in d) || (d.subtaskTotal is int && d.subtaskTotal >= 0 && d.subtaskTotal <= 200))
+        && (!('subtaskDone' in d) || (d.subtaskDone is int && d.subtaskDone >= 0 && d.subtaskDone <= 200))
         && isStr(d.createdBy, 1, 128)
         && d.createdAt is timestamp
         && d.updatedAt is timestamp;
@@ -207,6 +210,33 @@ service cloud.firestore {
         && isStr(d.actorUid, 1, 128)
         && isStr(d.detail, 0, 500)
         && d.createdAt is timestamp;
+    }
+
+    function isValidTicketComment(d) {
+      return d.keys().hasAll(['orgId', 'ticketId', 'authorUid', 'authorName', 'authorRole', 'body', 'createdAt'])
+        && d.keys().hasOnly(['orgId', 'ticketId', 'authorUid', 'authorName', 'authorRole', 'body', 'createdAt'])
+        && d.orgId == 'main'
+        && isStr(d.ticketId, 1, 128)
+        && isStr(d.authorUid, 1, 128)
+        && isStr(d.authorName, 1, 100)
+        && d.authorRole in ['manager', 'staff']
+        && isStr(d.body, 1, 1500)
+        && d.createdAt is timestamp;
+    }
+
+    function isValidTicketSubtask(d) {
+      return d.keys().hasAll(['orgId', 'ticketId', 'title', 'done', 'order', 'doneByName', 'doneAt', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['orgId', 'ticketId', 'title', 'done', 'order', 'doneByName', 'doneAt', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.orgId == 'main'
+        && isStr(d.ticketId, 1, 128)
+        && isStr(d.title, 1, 200)
+        && d.done is bool
+        && d.order is int && d.order >= 1 && d.order <= 200
+        && isStr(d.doneByName, 0, 100)
+        && isStr(d.doneAt, 0, 40)
+        && isStr(d.createdBy, 1, 128)
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
     }
 
     function isValidReminder(d) {
@@ -332,17 +362,31 @@ service cloud.firestore {
 
     function isValidAnnouncement(d) {
       return d.keys().hasAll(['orgId', 'title', 'body', 'departmentId', 'priority', 'pinned', 'authorName', 'createdBy', 'createdAt', 'updatedAt'])
-        && d.keys().hasOnly(['orgId', 'title', 'body', 'departmentId', 'priority', 'pinned', 'authorName', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['orgId', 'title', 'body', 'departmentId', 'priority', 'pinned', 'requireAck', 'broadcastedAt', 'broadcastSummary', 'authorName', 'createdBy', 'createdAt', 'updatedAt'])
         && d.orgId == 'main'
         && isStr(d.title, 1, 140)
         && isStr(d.body, 1, 3000)
         && isStr(d.departmentId, 0, 128)
         && d.priority in ['normal', 'important', 'urgent']
         && d.pinned is bool
+        && (!('requireAck' in d) || d.requireAck is bool)
+        && (!('broadcastedAt' in d) || isStr(d.broadcastedAt, 0, 40))
+        && (!('broadcastSummary' in d) || isStr(d.broadcastSummary, 0, 200))
         && isStr(d.authorName, 1, 100)
         && isStr(d.createdBy, 1, 128)
         && d.createdAt is timestamp
         && d.updatedAt is timestamp;
+    }
+
+    function isValidAnnouncementAck(d) {
+      return d.keys().hasAll(['orgId', 'announcementId', 'uid', 'displayName', 'employeeId', 'acknowledgedAt'])
+        && d.keys().hasOnly(['orgId', 'announcementId', 'uid', 'displayName', 'employeeId', 'acknowledgedAt'])
+        && d.orgId == 'main'
+        && isStr(d.announcementId, 1, 128)
+        && isStr(d.uid, 1, 128)
+        && isStr(d.displayName, 1, 100)
+        && isStr(d.employeeId, 0, 128)
+        && d.acknowledgedAt is timestamp;
     }
 
     function isValidResource(d) {
@@ -552,11 +596,16 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'receivedConfirmedAt', 'trackingStartedAt', 'updatedAt'])
           )
           || (
-            // Staff Action 2: Confirm work done & open for review (with optional proof-of-work)
+            // Staff Action 2: Confirm work done & open for review (allows direct submit from not_started or working)
             isTicketAssignee(existing())
-            && existing().status == 'working'
+            && existing().status in ['not_started', 'working']
             && incoming().status == 'review'
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'workSubmittedAt', 'elapsedSeconds', 'proofUrl', 'completionNote', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'receivedConfirmedAt', 'workSubmittedAt', 'elapsedSeconds', 'proofUrl', 'completionNote', 'updatedAt'])
+          )
+          || (
+            // Staff Action 3: Sync completed subtask counter when toggling a checklist item
+            isTicketAssignee(existing())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['subtaskDone', 'updatedAt'])
           )
         );
       allow delete: if isManager() && isValidId(ticketId);
@@ -579,6 +628,57 @@ service cloud.firestore {
           );
         allow update: if false;
         allow delete: if isManager() && isValidId(ticketId) && isValidId(eventId);
+      }
+
+      match /comments/{commentId} {
+        allow get: if isValidId(ticketId) && isValidId(commentId) && (
+          isManager() || isTicketAssignee(get(/databases/$(database)/documents/tickets/$(ticketId)).data)
+        );
+        allow list: if isValidId(ticketId) && resource.data.orgId == 'main' && (
+          isManager() || isTicketAssignee(get(/databases/$(database)/documents/tickets/$(ticketId)).data)
+        );
+        allow create: if isVerified() && isValidId(ticketId) && isValidId(commentId)
+          && isValidTicketComment(incoming())
+          && incoming().ticketId == ticketId
+          && incoming().authorUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && (
+            (isManager() && incoming().authorRole == 'manager')
+            || (incoming().authorRole == 'staff' && isTicketAssignee(get(/databases/$(database)/documents/tickets/$(ticketId)).data))
+          );
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(ticketId) && isValidId(commentId) && (
+          isManager() || existing().authorUid == request.auth.uid
+        );
+      }
+
+      match /subtasks/{subtaskId} {
+        allow get: if isValidId(ticketId) && isValidId(subtaskId) && (
+          isManager() || isTicketAssignee(get(/databases/$(database)/documents/tickets/$(ticketId)).data)
+        );
+        allow list: if isValidId(ticketId) && resource.data.orgId == 'main' && (
+          isManager() || isTicketAssignee(get(/databases/$(database)/documents/tickets/$(ticketId)).data)
+        );
+        allow create: if isManager() && isValidId(ticketId) && isValidId(subtaskId)
+          && isValidTicketSubtask(incoming())
+          && incoming().ticketId == ticketId
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(ticketId) && isValidId(subtaskId)
+          && isValidTicketSubtask(incoming())
+          && incoming().ticketId == existing().ticketId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isManager()
+            || (
+              isTicketAssignee(get(/databases/$(database)/documents/tickets/$(ticketId)).data)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['done', 'doneByName', 'doneAt', 'updatedAt'])
+            )
+          );
+        allow delete: if isManager() && isValidId(ticketId) && isValidId(subtaskId);
       }
     }
 
@@ -614,7 +714,7 @@ service cloud.firestore {
           )
           || (
             isReminderRecipient(existing())
-            && existing().deliveryStatus == 'started'
+            && existing().deliveryStatus in ['sent', 'started']
             && incoming().deliveryStatus == 'submitted'
             && incoming().diff(existing()).affectedKeys().hasOnly(['deliveryStatus', 'submittedAt', 'updatedAt'])
           )
@@ -737,8 +837,23 @@ service cloud.firestore {
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'departmentId', 'priority', 'pinned', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'departmentId', 'priority', 'pinned', 'requireAck', 'broadcastedAt', 'broadcastSummary', 'updatedAt']);
       allow delete: if isManager() && isValidId(announcementId);
+
+      match /acks/{uid} {
+        allow get: if isWorkspaceMember() && isValidId(announcementId) && isValidId(uid);
+        allow list: if isWorkspaceMember() && isValidId(announcementId) && resource.data.orgId == 'main';
+        allow create: if isVerified() && isWorkspaceMember()
+          && isValidId(announcementId) && isValidId(uid) && uid == request.auth.uid
+          && isValidAnnouncementAck(incoming())
+          && incoming().announcementId == announcementId
+          && incoming().uid == request.auth.uid
+          && incoming().acknowledgedAt == request.time;
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(announcementId) && isValidId(uid) && (
+          isManager() || isOwner(uid)
+        );
+      }
     }
 
     // ---------------------------------------------------------

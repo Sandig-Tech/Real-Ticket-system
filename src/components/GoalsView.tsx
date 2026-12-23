@@ -9,6 +9,10 @@ import {
   manualAdvancePhase,
   saveGoalTemplate,
 } from '../lib/dataService';
+import {
+  autoDispatchIfConfigured,
+  type ProviderStatus,
+} from '../lib/dispatchService';
 import { PHASE_STATUS_META } from '../lib/format';
 import type {
   AdvanceOnMode,
@@ -33,6 +37,7 @@ interface GoalsViewProps {
   currentUid: string;
   actorName: string;
   isManager: boolean;
+  providerStatus: ProviderStatus;
   loading: boolean;
   showNewModal: boolean;
   onSetShowNewModal: (open: boolean) => void;
@@ -71,6 +76,7 @@ export function GoalsView({
   currentUid,
   actorName,
   isManager,
+  providerStatus,
   loading,
   showNewModal,
   onSetShowNewModal,
@@ -144,7 +150,7 @@ export function GoalsView({
     }
     setSaving(true);
     try {
-      await createGoalWithPhases({
+      const { launchedDispatch } = await createGoalWithPhases({
         actorUid: currentUid,
         actorName,
         title,
@@ -165,12 +171,27 @@ export function GoalsView({
       setLaunchNow(true);
       setDraftPhases(defaultPhases());
       onSetShowNewModal(false);
-      onNotify(
-        'success',
-        launchNow
-          ? 'Goal created and Phase 1.1 ticket + Email/SMS reminders launched.'
-          : 'Draft goal saved.'
-      );
+      if (launchedDispatch) {
+        const res = await autoDispatchIfConfigured({
+          status: providerStatus,
+          request: launchedDispatch,
+          actorUid: currentUid,
+          actorName,
+        });
+        onNotify(
+          res ? res.tone : 'success',
+          res
+            ? `Goal created & Phase ${launchedDispatch.phaseLabel} launched. ${res.text}`
+            : `Goal created and Phase ${launchedDispatch.phaseLabel} ticket + reminders queued.`
+        );
+      } else {
+        onNotify(
+          'success',
+          launchNow
+            ? 'Goal created and Phase 1.1 ticket launched.'
+            : 'Draft goal saved.'
+        );
+      }
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Unable to create goal.');
     } finally {
@@ -218,7 +239,7 @@ export function GoalsView({
     if (!first) return;
     setBusyId(goal.id);
     try {
-      await launchDraftGoal({
+      const launchedDispatch = await launchDraftGoal({
         actorUid: currentUid,
         actorName,
         goal,
@@ -226,7 +247,22 @@ export function GoalsView({
         employees,
         employeeContacts,
       });
-      onNotify('success', `Launched ${goal.title}. Phase ${first.code} assigned and reminders sent.`);
+      if (launchedDispatch) {
+        const res = await autoDispatchIfConfigured({
+          status: providerStatus,
+          request: launchedDispatch,
+          actorUid: currentUid,
+          actorName,
+        });
+        onNotify(
+          res ? res.tone : 'success',
+          res
+            ? `Launched ${goal.title} (Phase ${first.code}). ${res.text}`
+            : `Launched ${goal.title}. Phase ${first.code} assigned and reminders queued.`
+        );
+      } else {
+        onNotify('success', `Launched ${goal.title}. Phase ${first.code} created.`);
+      }
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Unable to launch goal.');
     } finally {
@@ -246,7 +282,20 @@ export function GoalsView({
         employeeContacts,
       });
       if (res.advancedToLabel) {
-        onNotify('success', `Completed Phase ${phase.code} and auto-assigned Phase ${res.advancedToLabel}.`);
+        let suffix = '';
+        if (res.launchedDispatch) {
+          const disp = await autoDispatchIfConfigured({
+            status: providerStatus,
+            request: res.launchedDispatch,
+            actorUid: currentUid,
+            actorName,
+          });
+          if (disp) suffix = ` ${disp.text}`;
+        }
+        onNotify(
+          'success',
+          `Completed Phase ${phase.code} and auto-assigned Phase ${res.advancedToLabel}.${suffix}`
+        );
       } else {
         onNotify('success', `Goal "${goal.title}" completed!`);
       }
